@@ -159,6 +159,32 @@ try {
     if ($folderResult.converted -ne 0 -or $folderResult.alreadyConverted -ne 0 -or $folderResult.skipped.Count -ne 0) {
         throw 'The packaged converter failed to process an empty folder.'
     }
+
+    $fixture = Get-Content -Raw -LiteralPath (Join-Path $repo 'Tests\PenCoreTests\MP3TestFixture.swift')
+    $tone = [regex]::Match($fixture, 'base64Encoded: "([A-Za-z0-9+/=]+)"')
+    if (-not $tone.Success) { throw 'Could not read the MP3 test fixture.' }
+    [IO.File]::WriteAllBytes((Join-Path $stage 'tone.mp3'), [Convert]::FromBase64String($tone.Groups[1].Value))
+    $manifest = Join-Path $stage 'book.json'
+    $portable = Join-Path $stage 'book.penpkg'
+    $dab = Join-Path $stage 'book.dab'
+    $book = @{
+        title = '点读'
+        coverOIDs = @(50001)
+        points = @(
+            @{ oid = 50001; files = @('tone.mp3') }
+            @{ oid = 25001; files = @('tone.mp3', 'tone.mp3'); playback = 'cycle' }
+        )
+    }
+    [IO.File]::WriteAllText($manifest, ($book | ConvertTo-Json -Depth 5 -Compress), [Text.UTF8Encoding]::new($false))
+    Invoke-Native $converter @('make-package', $manifest, $portable)
+    $null = Invoke-Native $converter @('convert-as', $portable, 'dab-v3', $dab, '--source-format', 'penpkg')
+    $summary = Invoke-Native $converter @('inspect-package', $dab, '--source-format', 'dab-v3') | Out-String | ConvertFrom-Json
+    $bodyPoint = $summary.points | Where-Object oid -EQ 25001
+    $dabBytes = [IO.File]::ReadAllBytes($dab)
+    if ($dabBytes[0x154] -ne 3 -or [BitConverter]::ToString($dabBytes, 4, 4) -ne 'B5-E3-B6-C1' -or
+        $summary.covers[0] -ne 50001 -or $bodyPoint.playback -ne 'cycle' -or $bodyPoint.tracks.Count -ne 2) {
+        throw 'The packaged converter failed the GB18030 DAB v3 round trip.'
+    }
     $env:Path = $originalPath
     # PowerShell's CI wrapper propagates the last native exit code after this script returns.
     $global:LASTEXITCODE = 0

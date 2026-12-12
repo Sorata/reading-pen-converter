@@ -1,9 +1,37 @@
-import CoreFoundation
 import Foundation
+#if os(Windows)
+import WinSDK
+#else
+import CoreFoundation
+#endif
 
 /// Standalone smart DAB authoring packages with one or two slots per body point.
 /// Device-specific installation fields are initialized as in an authoring package.
 enum PortableXDRWriter {
+    private static func encodedTitle(_ title: String) -> Data? {
+        #if os(Windows)
+        let units = Array(title.utf16)
+        guard (1...95).contains(units.count) else { return nil }
+        return units.withUnsafeBufferPointer { text in
+            guard let input = text.baseAddress else { return nil }
+            let codePage: UINT = 54936 // GB18030
+            let flags = DWORD(WC_ERR_INVALID_CHARS)
+            let length = Int32(text.count)
+            let count = WideCharToMultiByte(codePage, flags, input, length, nil, 0, nil, nil)
+            guard (1...95).contains(count) else { return nil }
+            var bytes = [CChar](repeating: 0, count: Int(count))
+            let written = bytes.withUnsafeMutableBufferPointer { buffer in
+                WideCharToMultiByte(codePage, flags, input, length, buffer.baseAddress, count, nil, nil)
+            }
+            guard written == count else { return nil }
+            return bytes.withUnsafeBytes { Data($0) }
+        }
+        #else
+        let encoding = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(0x0632)) // GB18030
+        return title.data(using: encoding)
+        #endif
+    }
+
     static func write(_ book: ReadingPackage, doubleTrack: Bool = false) throws -> Data {
         let points = book.points.sorted { $0.oid < $1.oid }
         let slots = doubleTrack ? 2 : 1
@@ -23,8 +51,7 @@ enum PortableXDRWriter {
             throw PenError.invalid("小达人智能 DAB 的已核验正文码上限为 56000，请按目标笔的实测码值映射。")
         }
 
-        let encoding = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(0x0632)) // GB18030
-        guard let title = book.title.data(using: encoding), !title.isEmpty, title.count < 96,
+        guard let title = encodedTitle(book.title), !title.isEmpty, title.count < 96,
               !title.contains(0) else {
             throw PenError.invalid("小达人 DAB 书名须为 1–95 字节的 GB18030 文本。")
         }
