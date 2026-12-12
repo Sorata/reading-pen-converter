@@ -34,13 +34,23 @@ public enum ReadingPackageConversion {
     }
 
     public static func readOIDMap(_ source: URL) throws -> [UInt32: UInt32] {
-        let raw = try JSONDecoder().decode([String: UInt32].self, from: Data(contentsOf: source))
+        let data = try Data(contentsOf: source)
+        let raw = try JSONDecoder().decode([String: UInt32].self, from: data)
         var result: [UInt32: UInt32] = [:]
         for (key, target) in raw {
             guard let oid = UInt32(key), String(oid) == key, oid > 0, target > 0 else {
                 throw PenError.invalid("码表需要十进制正整数，例如 {\"1234\": 5678}。")
             }
             result[oid] = target
+        }
+        // JSONDecoder collapses repeated keys. A flat object with decimal keys
+        // and numeric values has exactly two quote bytes for each key, even
+        // when its digits are escaped or the file uses UTF-16 or UTF-32.
+        let quotes = data.reduce(into: 0) { count, byte in
+            if byte == 0x22 { count += 1 }
+        }
+        guard quotes == result.count * 2 else {
+            throw PenError.invalid("码表包含重复的源点读码。每个源点读码只能出现一次。")
         }
         return result
     }
@@ -98,15 +108,14 @@ public enum ReadingPackageConversion {
         guard destination.pathExtension.lowercased() == target.fileExtension else {
             throw PenError.invalid("目标文件扩展名应为 .\(target.fileExtension)。")
         }
-        if options.bookID != nil || options.revision != nil {
-            switch target {
-            case .piyoBNL, .bxl:
-                throw PenError.invalid("小猴制包沿用原包或模板的书籍身份，暂不支持指定书号或修订号。")
-            case .dab, .dab3:
-                throw PenError.invalid("智能 DAB 的书籍身份由安装流程管理，请在安装时设置。")
-            default:
-                break
-            }
+        if options.bookID != nil, !target.supportsBookID {
+            throw PenError.invalid("目标 \(target.rawValue) 不支持指定书号。")
+        }
+        if options.revision != nil, !target.supportsRevision {
+            throw PenError.invalid("目标 \(target.rawValue) 不支持指定修订号。")
+        }
+        if target.targetTemplatePolicy == .required, options.template == nil {
+            throw PenError.invalid("目标 \(target.rawValue) 需要已验证的本机模板文件。")
         }
         let data = try Data(contentsOf: source, options: .mappedIfSafe)
         let original = try read(data, suffix: source.pathExtension.lowercased(), title: source.deletingPathExtension().lastPathComponent,
@@ -135,13 +144,11 @@ public enum ReadingPackageConversion {
                   options.template == nil, canReusePIYO(native, book: book) {
             output = try PIYOContainer.write(native, as: target)
             notes.append("沿用原始小猴正文并转换头部模式字。")
-        } else if target.restoresXDRSource {
-            guard book.sourceFormat == target, let native = book.xdrContainer, options.template == nil else {
-                throw PenError.invalid("此目标用于从中间包恢复原版 .\(target.fileExtension)；新教材请导出智能 DAB，再使用麦芽客户端安装。")
+        } else if target.restoresXDRSource, options.template == nil {
+            guard book.sourceFormat == target, let native = book.xdrContainer else {
+                throw PenError.invalid("写出新 .\(target.fileExtension) 需要选用同格式原厂模板。恢复原包可留空模板。")
             }
-            var originalXDR = try PortableXDR.read(native, title: book.title, sourceFormat: target)
-            originalXDR.xdrContainer = native
-            guard originalXDR == book else {
+            guard try PortableXDR.matchesRestorablePackage(native, book: book, as: target) else {
                 throw PenError.invalid("中间包的正文或属性已更改，无法无损恢复原版 .\(target.fileExtension)。")
             }
             output = native
@@ -160,7 +167,8 @@ public enum ReadingPackageConversion {
         }
         let report = Report(sourceFormat: original.sourceFormat, targetFormat: target, sourceSHA256: data.sha256,
                             outputSHA256: output.sha256, pointCount: book.points.count,
-                            trackCount: target == .penpkg || target.restoresXDRSource ? book.audio.count : Set(book.points.flatMap(\.tracks)).count,
+                            trackCount: target == .penpkg || (target.restoresXDRSource && options.template == nil)
+                                ? book.audio.count : Set(book.points.flatMap(\.tracks)).count,
                             coverOIDs: book.coverOIDs,
                             sourceLimitations: original.limitations, changes: changes, notes: notes)
         try ConversionFiles.save(output, report: report, to: destination, bnlContext: target == .bnl ? .v103 : nil,
@@ -186,17 +194,16 @@ public enum ReadingPackageConversion {
             guard options.allowLossy else { throw PenError.invalid(detail + " 若确认接受，请启用允许降级。") }
             changes.append(detail)
         }
-        let unsupported = book.points.filter { point in
-            guard point.tracks.count > 1, point.playback != .ordered else { return false }
-            let preservesCycle = (target == .nob || target == .dab3) && point.playback == .cycle && !book.coverOIDs.contains(point.oid)
-            return target != .bnf && !preservesCycle
-        }.map(\.oid)
-        if !unsupported.isEmpty {
-            try acceptLoss("目标格式将 \(unsupported.count) 个轮换、随机或打乱点位转换成顺序播放（示例：\(unsupported.prefix(10).map(String.init).joined(separator: "、"))）。")
-            let normalized = Set(unsupported)
-            book.points = book.points.map { normalized.contains($0.oid) ? .init(oid: $0.oid, tracks: $0.tracks) : $0 }
+        let installedTemplate = (target == .dar || target == .das) ? try template() : nil
+        let usesUNBInstallation = installedTemplate?.starts(with: "UNB".utf8) == true
+        if usesUNBInstallation, options.coverOID != nil {
+            throw PenError.invalid("此 UNB 结构的安装模板沿用原封面，无法指定新封面点读码。")
         }
-        if target != .nob && target != .nod && target != .dab && target != .dab3 && !book.coverOIDs.isEmpty {
+        if usesUNBInstallation, !book.coverOIDs.isEmpty {
+            try acceptLoss("此 UNB 结构的安装模板沿用封面，源封面音频将作为普通音频点保留。")
+            book.coverOIDs = []
+        }
+        if !target.storesCoverOIDs, !book.coverOIDs.isEmpty {
             try acceptLoss("目标适配器将封面码作为普通音频点保留。")
             book.coverOIDs = []
         }
@@ -204,21 +211,42 @@ public enum ReadingPackageConversion {
             try acceptLoss("A8S NOB 仅支持指定一个封面，其他封面作为普通点位保留。")
             book.coverOIDs = Array(book.coverOIDs.prefix(1))
         }
+        let covers = Set(book.coverOIDs)
+        let unsupported = book.points.filter { point in
+            guard point.tracks.count > 1, point.playback != .ordered else { return false }
+            let preservesCycle = (target == .nob || target == .dab3 || target.restoresXDRSource)
+                && point.playback == .cycle && !covers.contains(point.oid)
+            return target != .bnf && !preservesCycle
+        }.map(\.oid)
+        if !unsupported.isEmpty {
+            try acceptLoss("目标格式将 \(unsupported.count) 个轮换、随机或打乱点位转换成顺序播放（示例：\(unsupported.prefix(10).map(String.init).joined(separator: "、"))）。")
+            let normalized = Set(unsupported)
+            book.points = book.points.map { normalized.contains($0.oid) ? .init(oid: $0.oid, tracks: $0.tracks) : $0 }
+        }
         // Use only tracks referenced by the model when writing target files.
         let used = Set(book.points.flatMap(\.tracks)).sorted()
         let idMap = Dictionary(uniqueKeysWithValues: used.enumerated().map { ($0.element, $0.offset) })
         book.audio = used.map { book.audio[$0] }
         book.points = book.points.map { .init(oid: $0.oid, tracks: $0.tracks.map { idMap[$0]! }, playback: $0.playback) }
-        let points = book.points.map { BNLWritePoint(code: $0.oid, mediaIDs: $0.tracks) }
+        if target == .bnl || target == .piyoBNL || target == .bxl {
+            for index in book.audio.indices {
+                let audio = book.audio[index]
+                if let bounds = MP3Structure.bounds(audio), bounds.padding > 0 {
+                    book.audio[index] = Data(audio.prefix(bounds.contentEnd))
+                }
+            }
+        }
         let output: Data
         let readback: ReadingPackage
         switch target {
         case .bnl:
+            let points = book.points.map { BNLWritePoint(code: $0.oid, mediaIDs: $0.tracks) }
             let header = try template().readingSlice(0, 512)
             output = try BNLWriter.build(header: header, context: .v103, points: points, audio: book.audio)
             readback = try .readBNL(output, title: book.title)
             notes += BNLWriter.limitations
         case .bnf, .bnf10:
+            let points = book.points.map { BNLWritePoint(code: $0.oid, mediaIDs: $0.tracks) }
             let modes = Dictionary(uniqueKeysWithValues: book.points.map { point -> (UInt32, UInt16) in
                 if target == .bnf10 { return (point.oid, 1) }
                 switch point.playback {
@@ -274,23 +302,7 @@ public enum ReadingPackageConversion {
             readback = try PortableGMV(output).read(title: book.title, mask: mask)
             notes.append("GMV 使用模板的寻址模式与音频参数，目标笔登记及跨品牌原书点读仍需验证。")
         case .dab, .dab3:
-            if target == .dab3 {
-                let cover = book.coverOIDs.first
-                // A v3 row plays alternating clips. A linear source is first
-                // joined by explicit request, then the same clip fills both slots.
-                try joinTracks(&book, limit: 1, allowLossy: options.allowLossy, changes: &changes) { point in
-                    point.oid == cover || point.playback != .cycle || point.tracks.count > 2
-                }
-                var repeated = 0
-                book.points = book.points.map { point in
-                    guard point.oid != cover, point.tracks.count == 1 else { return point }
-                    repeated += 1
-                    return .init(oid: point.oid, tracks: [point.tracks[0], point.tracks[0]], playback: .cycle)
-                }
-                if repeated > 0 { changes.append("DAB v3 的 \(repeated) 个单音轨点在两槽写入同一段音频。") }
-            } else {
-                try joinTracks(&book, limit: 1, allowLossy: options.allowLossy, changes: &changes)
-            }
+            try prepareXDRTracks(&book, allowLossy: options.allowLossy, changes: &changes) { _ in target == .dab3 }
             output = try PortableXDRWriter.write(book, doubleTrack: target == .dab3)
             readback = try PortableXDR.read(output, title: book.title, sourceFormat: .dab)
             notes.append("输出小达人智能 DAB v\(target == .dab3 ? 3 : 2) 安装包，按实际纸面码制包。安装和点读需用麦芽客户端及目标笔验证。")
@@ -300,7 +312,27 @@ public enum ReadingPackageConversion {
             output = try PIYOBook.write(book, template: reference, as: target)
             readback = try PIYOBook.read(output, title: book.title)
             notes.append("小猴音频制包使用 Ver03 模板的设备和书籍身份字段。文件回读已校验，实物用笔登记及点读待验证。")
-        case .penpkg, .dar, .das, .unb:
+        case .dar, .das:
+            guard let native = installedTemplate else { throw PenError.invalid("小达人安装包需要目标模板。") }
+            if usesUNBInstallation {
+                output = try PortableUNBTemplateWriter.rebuildInstalled(&book, template: native, as: target) { book, twoTrackOIDs in
+                    try prepareXDRTracks(&book, allowLossy: options.allowLossy, changes: &changes, supportsTwoTracks: twoTrackOIDs.contains)
+                }
+            } else {
+                let doubleTrack = try PortableXDR.installedTemplateUsesTwoTracks(native, as: target)
+                try prepareXDRTracks(&book, allowLossy: options.allowLossy, changes: &changes) { _ in doubleTrack }
+                output = try PortableXDR.rebuild(book, template: native, as: target)
+            }
+            notes.append("已用目标笔模板重建音频并回读核对。文件沿用该模板的开书设置、安装槽位、引导音频及无独立码的封面音频。请备份原文件后在同一目标笔上验证。")
+            return output
+        case .unb:
+            try joinTracks(&book, limit: 1, allowLossy: options.allowLossy, changes: &changes) { point in
+                point.playback != .cycle || point.tracks.count > 2
+            }
+            output = try PortableUNBTemplateWriter.write(book, template: template())
+            notes.append("已按普通 UNB v2 模板重建正文码表和音频并回读核对。无独立点读码的封面音频沿用模板，请使用麦芽客户端安装。")
+            return output
+        case .penpkg:
             throw PenError.invalid("目标格式不支持上述音频转换。")
         }
         try book.verifyAudio(in: readback)
@@ -308,6 +340,24 @@ public enum ReadingPackageConversion {
             throw PenError.invalid("回读发现意外的动作或封面码变化。")
         }
         return output
+    }
+
+    private static func prepareXDRTracks(_ book: inout ReadingPackage, allowLossy: Bool, changes: inout [String],
+                                         supportsTwoTracks: (UInt32) -> Bool) throws {
+        let covers = Set(book.coverOIDs)
+        try joinTracks(&book, limit: 1, allowLossy: allowLossy, changes: &changes) { point in
+            !supportsTwoTracks(point.oid) || covers.contains(point.oid) || point.playback != .cycle || point.tracks.count > 2
+        }
+        var repeated = 0
+        for i in book.points.indices {
+            let point = book.points[i]
+            guard point.tracks.count == 1, !covers.contains(point.oid), supportsTwoTracks(point.oid) else { continue }
+            repeated += 1
+            book.points[i] = .init(oid: point.oid, tracks: [point.tracks[0], point.tracks[0]], playback: .cycle)
+        }
+        if repeated > 0 {
+            changes.append("小达人双音轨格式在 \(repeated) 个单音轨点的两槽写入同一段音频。")
+        }
     }
 
     private static func joinTracks(_ book: inout ReadingPackage, limit: Int, allowLossy: Bool,
@@ -319,12 +369,9 @@ public enum ReadingPackageConversion {
             guard allowLossy else {
                 throw PenError.invalid("点读码 \(point.oid) 超过目标的 \(limit) 个音频槽，若接受无重编码拼接，请启用允许降级。")
             }
-            var joined = book.audio[point.tracks[0]]
-            for id in point.tracks.dropFirst() {
-                guard let next = MP3Structure.join(joined, book.audio[id]) else {
-                    throw PenError.invalid("点读码 \(point.oid) 的音频无法安全拼接，未写出。")
-                }
-                joined = next
+            let clips = point.tracks.lazy.map { [audio = book.audio] id in audio[id] }
+            guard let joined = MP3Structure.join(clips) else {
+                throw PenError.invalid("点读码 \(point.oid) 的音频无法安全拼接，未写出。")
             }
             _ = try MP3Decoder.validate(joined)
             book.points[i] = .init(oid: point.oid, tracks: [book.audio.count])

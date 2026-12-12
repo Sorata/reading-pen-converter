@@ -23,6 +23,12 @@ final class BNFWriterTests: XCTestCase {
         XCTAssertTrue(book.commands.filter { $0.type == 2 }.allSatisfy { $0.trailingWord == 1 })
         XCTAssertEqual(book.ranges.map { [$0.start,$0.end] }, [[1,2],[93000100,93000103]])
         XCTAssertEqual(try book.audioRoutes(allowSystemControls: true).map(\.mediaIndices), [[0],[],[1,0,1],[2,2,0]])
+        let overlapping = BNFBook.Layout(bodyStart: book.layout.bodyStart, commandOrigin: book.layout.commandOrigin,
+                                         mediaTableOrigin: book.layout.mediaTableOrigin, playlistOrigin: book.media[0].offset,
+                                         commandCount: book.layout.commandCount)
+        XCTAssertThrowsError(try BNFBook(data: result, codec: BNFCodec(fileHeader: result), layout: overlapping)) { error in
+            XCTAssertEqual(error.localizedDescription, "BNF 播放列表引用与其他目录或媒体区域重叠。")
+        }
         XCTAssertEqual(try result.u32(0xd6), 93000100); XCTAssertEqual(try result.u32(0xda), 93000103)
         XCTAssertEqual(try result.u32(0xee), try data.u32(0xee)) // Opaque template identity remains explicit.
         for i in 0..<2 {
@@ -35,6 +41,28 @@ final class BNFWriterTests: XCTestCase {
         XCTAssertThrowsError(try BNFWriter.write(template: data, points: [.init(code: 1, mediaIDs: [0])], audio: audio))
         XCTAssertThrowsError(try BNFWriter.write(template: data, points: [.init(code: 5, mediaIDs: Array(repeating: 0, count: 31))], audio: audio))
     }
+
+    func testRebuiltBNFUsesNativePaddingAndKeepsMP3Tags() throws {
+        let fixtures = [
+            ("samples/tadpole/GoGo默认卡-儿歌_364_581.bnf", UInt32(100_001), false),
+            ("research/bnf-program-search-artifacts/mis-61759.bnf", UInt32(101), true)
+        ]
+        let tone = MP3TestFixture.tone
+        let tagged = tone + Data("TAG".utf8) + Data(repeating: 0, count: 125)
+        let padded = tagged + Data(repeating: 0, count: 640)
+
+        for (path, oid, legacy) in fixtures {
+            let data = try BNFWriter.write(template: fixture(path), points: [.init(code: oid, mediaIDs: [0])],
+                                           audio: [padded], playbackModes: [:], legacyV10: legacy)
+            let allocation = try BNFBook(data: data).decodedMediaAllocation(at: 0)
+            XCTAssertEqual(allocation.prefix(tagged.count), tagged)
+            XCTAssertTrue(allocation.dropFirst(tagged.count).allSatisfy { $0 == 255 })
+            let decoded = try ReadingPackage.readBNF(data, title: "BNF")
+            XCTAssertEqual(decoded.points.map(\.oid), [oid])
+            XCTAssertEqual(decoded.audio, [tone])
+        }
+    }
+
     func testTemplateProfileAcceptsFourOriginalsAndRejectsMutations() throws {
         for name in ["GoGo默认卡-儿歌_364_581", "宝宝巴士录音贴纸_214_378", "宝宝爱画画故事涂鸦册-一起去海边_233_402", "JoJo英语单词卡2级_343_556"] {
             let original = try fixture("samples/tadpole/" + name + ".bnf")

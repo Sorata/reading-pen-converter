@@ -11,6 +11,9 @@ final class Workspace: ObservableObject {
         let report: ArtifactReport?
         let requiresNOB: Bool
         let error: String?
+
+        var isMode2BNL: Bool { report?.format.hasPrefix("🐛 BNL") == true }
+        var isVerifiedBNF: Bool { report?.format.hasPrefix("BNF") == true && report?.details["完整目录"] == "已验证" }
     }
     @Published var items: [Item] = []
     @Published var selection: UUID?
@@ -31,7 +34,7 @@ final class Workspace: ObservableObject {
     struct NODSetup: Identifiable, Sendable {
         let id = UUID()
         let source: URL
-        let codes: Set<UInt32>
+        let codes: [UInt32]
         let suggestedCode: UInt32
         let suggestedBookID: UInt32
     }
@@ -39,22 +42,52 @@ final class Workspace: ObservableObject {
     var pendingNODExport: (NODSetup, UInt32, UInt32)?
     var current: Item? { items.first { $0.id == selection } }
 
+    struct CrossBrandRequest: Identifiable {
+        let id = UUID()
+        let source: URL?
+    }
+    @Published var crossBrandRequest: CrossBrandRequest?
+
+    func openCrossBrand() {
+        guard !busy, crossBrandRequest == nil else { return }
+        let source = batchResult == nil ? current?.url : nil
+        crossBrandRequest = CrossBrandRequest(source: source.flatMap {
+            CrossBrandConversionView.sourceExtensions.contains($0.pathExtension.lowercased()) ? $0 : nil
+        })
+    }
+
     func chooseFiles() {
-        guard !busy else { return }
+        guard !busy, crossBrandRequest == nil else { return }
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = true
-        panel.allowedContentTypes = [.folder] + ["bnf", "bnl"].compactMap { UTType(filenameExtension: $0) }
+        panel.allowedContentTypes = [.folder] + CrossBrandConversionView.sourceExtensions.compactMap { UTType(filenameExtension: $0) }
         panel.prompt = "打开"
-        panel.message = "选择 BNF、BNL 点读包或文件夹。选择文件夹会直接转换并保存到原位置。"
-        if panel.runModal() == .OK { load(panel.urls) }
+        panel.message = "跨品牌转换请单选一本。BNF 和 BNL 支持批量转换，选择文件夹会直接将结果保存到原文件旁。"
+        guard panel.runModal() == .OK else { return }
+        let urls = panel.urls
+        if urls.count > 1, urls.contains(where: { url in
+            let isDirectory = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? url.hasDirectoryPath
+            return !isDirectory && !["bnf", "bnl"].contains(url.pathExtension.lowercased())
+        }) {
+            message = "请单独打开要跨品牌转换的点读包。批量转换时请选择 BNF、BNL 或文件夹。"
+            return
+        }
+        load(urls)
     }
     func load(_ urls: [URL]) {
-        guard !busy, !urls.isEmpty else { return }
+        guard !busy, !urls.isEmpty, crossBrandRequest == nil else { return }
         let packages = Array(Set(urls.map(\.standardizedFileURL))).sorted { $0.path < $1.path }
         if let folder = packages.first(where: { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }) {
             convertFolders(packages, reveal: folder)
             return
+        }
+        if packages.count == 1, let source = packages.first {
+            let ext = source.pathExtension.lowercased()
+            if ext != "bnl", ext != "bnf", CrossBrandConversionView.sourceExtensions.contains(ext) {
+                crossBrandRequest = CrossBrandRequest(source: source)
+                return
+            }
         }
         if packages.count > 1, packages.allSatisfy({ ["bnf", "bnl"].contains($0.pathExtension.lowercased()) }) {
             convertBatch(packages)
@@ -73,16 +106,15 @@ final class Workspace: ObservableObject {
                 }
             }.value
             let existing = Set(items.map(\.url))
-            items.append(contentsOf: result.filter { !existing.contains($0.url) })
-            if let opened = result.first { selection = items.first { $0.url == opened.url }?.id }
+            let refreshed = Dictionary(uniqueKeysWithValues: result.map { ($0.url, $0) })
+            items = items.map { refreshed[$0.url] ?? $0 } + result.filter { !existing.contains($0.url) }
+            selection = result.first?.id
             busy = false
             if result.count == 1, let opened = result.first {
                 NSApp.activate(ignoringOtherApps: true)
                 if opened.requiresNOB { convertGame() }
-                else if let report = opened.report {
-                    if report.format.hasPrefix("🐛 BNL") { convertBNLToBNF() }
-                    else if report.format.hasPrefix("BNF"), report.details["完整目录"] == "已验证" { convertBNFToBNL() }
-                }
+                else if opened.isMode2BNL { convertBNLToBNF() }
+                else if opened.isVerifiedBNF { convertBNFToBNL() }
             }
         }
     }
@@ -353,7 +385,7 @@ final class Workspace: ObservableObject {
                     guard let first = routes.first, routes.allSatisfy({ $0.mediaIDs.count == 1 }) else {
                         throw PenError.invalid("当前 NOD 转换仅支持每个点读码对应一段音频的 BNL。")
                     }
-                    return NODSetup(source: source, codes: Set(routes.map(\.code)),
+                    return NODSetup(source: source, codes: Set(routes.map(\.code)).sorted(),
                                     suggestedCode: first.code, suggestedBookID: max(1, UInt32(book.sourceSHA256.prefix(8), radix: 16) ?? 1))
                 }.value
                 nodSetup = setup
@@ -407,7 +439,7 @@ struct PenMacApp: App {
 struct ContentView: View {
     @ObservedObject var model: Workspace
     @State private var dropActive = false
-    @State private var crossBrand = false
+    @State private var showingOutcomeNote = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -447,6 +479,7 @@ struct ContentView: View {
                     }
                     HStack {
                         Button("选择点读包或文件夹…", action: model.chooseFiles)
+                        Button("跨品牌转换…", action: model.openCrossBrand)
                         Button(batch.isFolderConversion ? "打开原文件夹" : "打开输出文件夹") {
                             NSWorkspace.shared.open(batch.folder)
                         }
@@ -456,17 +489,28 @@ struct ContentView: View {
                     Text(result.title).font(.title.bold())
                     Text(result.destination.lastPathComponent).foregroundStyle(.secondary)
                     Text(result.summary).font(.callout).foregroundStyle(.secondary)
-                    Button("在 Finder 中查看") { NSWorkspace.shared.activateFileViewerSelecting([result.destination]) }
-                        .buttonStyle(.borderedProminent).controlSize(.large)
+                    HStack {
+                        if !result.note.isEmpty {
+                            Button("查看详情") { showingOutcomeNote = true }
+                                .popover(isPresented: $showingOutcomeNote) {
+                                    Text(result.note).textSelection(.enabled)
+                                        .frame(width: 280, alignment: .leading).padding(16)
+                                }
+                        }
+                        Button("在 Finder 中查看") { NSWorkspace.shared.activateFileViewerSelecting([result.destination]) }
+                            .buttonStyle(.borderedProminent).controlSize(.large)
+                    }
                 } else if let item = model.current {
                     selectedBook(item)
                 } else {
                     Text("转换点读包").font(.largeTitle.bold())
-                    Text("拖入 BNF、BNL 点读包或整个文件夹。\n拖入文件夹会直接转换，结果存到原文件旁。")
+                    Text("拖入点读包，或选择源格式和目标格式。\n拖入文件夹会批量转换 BNF 和 BNL，结果存到原文件旁。")
                         .foregroundStyle(.secondary)
-                    Button("选择点读包或文件夹…", action: model.chooseFiles)
-                        .buttonStyle(.borderedProminent).controlSize(.large)
-                    Button("跨品牌转换…") { crossBrand = true }
+                    HStack {
+                        Button("打开文件或文件夹…", action: model.chooseFiles)
+                        Button("跨品牌转换…", action: model.openCrossBrand)
+                            .buttonStyle(.borderedProminent)
+                    }.controlSize(.large)
                 }
             }
             .multilineTextAlignment(.center)
@@ -476,7 +520,7 @@ struct ContentView: View {
                 Divider()
                 HStack {
                     Button("打开其他文件…", action: model.chooseFiles)
-                    Button("跨品牌转换…") { crossBrand = true }
+                    Button("跨品牌转换…", action: model.openCrossBrand)
                     if model.items.count > 1 {
                         Menu("切换书籍") {
                             ForEach(model.items) { book in
@@ -485,16 +529,16 @@ struct ContentView: View {
                         }
                     }
                     Spacer()
-                    if let report = model.current?.report {
+                    if let item = model.current, let report = item.report {
                         Menu("更多操作") {
-                            if report.gameEntries?.slots.isEmpty == false, report.format.hasPrefix("🐛 BNL") {
+                            if item.isMode2BNL, report.gameEntries?.slots.isEmpty == false {
                                 Button("仅转换点读音频…", action: model.convertBNLToBNF)
                             }
-                            if report.format.hasPrefix("🐛 BNL") {
+                            if item.isMode2BNL {
                                 Button("导出书籍音频…", action: model.extractBNL)
                                 Button("从音频目录重建…", action: model.rebuildBNL)
                                 Button("转换为开放 NOD…", action: model.prepareNOD)
-                            } else if report.format.hasPrefix("BNF"), report.details["完整目录"] == "已验证" {
+                            } else if item.isVerifiedBNF {
                                 Button("导出书籍音频…", action: model.extractBNF)
                             } else if report.details["内置 MP3"] != nil {
                                 Button("导出系统音频…", action: model.extractFirmware)
@@ -508,7 +552,9 @@ struct ContentView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(nsColor: .windowBackgroundColor))
         .tint(.teal)
-        .sheet(isPresented: $crossBrand) { CrossBrandConversionView(source: model.current?.url) }
+        .sheet(item: $model.crossBrandRequest) { request in
+            CrossBrandConversionView(source: request.source)
+        }
         .overlay { if dropActive { RoundedRectangle(cornerRadius: 12).stroke(.tint, lineWidth: 3).padding(6).allowsHitTesting(false) } }
         .dropDestination(for: URL.self) { urls, _ in
             guard !model.busy else { return false }
@@ -527,20 +573,20 @@ struct ContentView: View {
     }
 
     @ViewBuilder private func selectedBook(_ item: Workspace.Item) -> some View {
-        let isBNL = item.report?.format.hasPrefix("🐛 BNL") == true
-        let isBNF = item.report?.format.hasPrefix("BNF") == true && item.report?.details["完整目录"] == "已验证"
         Text(item.url.deletingPathExtension().lastPathComponent)
             .font(.title2.bold()).lineLimit(2).truncationMode(.middle)
         if item.requiresNOB {
             Text("🐛 BNL → 小时候的🐸 A8S NOB").font(.headline)
             Button("转换为 A8S 点读包…", action: model.convertGame)
                 .buttonStyle(.borderedProminent).controlSize(.large)
-        } else if isBNL || isBNF {
-            Text(isBNL ? "🐛 BNL → 小时候的🐸 BNF" : "小时候的🐸 BNF → 🐛 BNL").font(.headline)
-            Button(isBNL ? "转换为 小时候的🐸 BNF 音频包…" : "转换为 🐛 BNL 音频包…") {
-                if isBNL { model.convertBNLToBNF() } else { model.convertBNFToBNL() }
+        } else if item.isMode2BNL || item.isVerifiedBNF {
+            Text(item.isMode2BNL ? "🐛 BNL → 小时候的🐸 BNF" : "小时候的🐸 BNF → 🐛 BNL").font(.headline)
+            Button(item.isMode2BNL ? "转换为 小时候的🐸 BNF 音频包…" : "转换为 🐛 BNL 音频包…") {
+                if item.isMode2BNL { model.convertBNLToBNF() } else { model.convertBNFToBNL() }
             }.buttonStyle(.borderedProminent).controlSize(.large)
             Text("仅转换点读音频 · 尚未实机验证").font(.caption).foregroundStyle(.secondary)
+        } else if item.error == nil, CrossBrandConversionView.sourceExtensions.contains(item.url.pathExtension.lowercased()) {
+            Text("点按“跨品牌转换”选择目标格式。").foregroundStyle(.secondary)
         } else {
             Text(item.error ?? "这个文件暂不支持点读包互转。")
                 .foregroundStyle(.secondary)
@@ -552,51 +598,47 @@ struct NODConversionSheet: View {
     let setup: Workspace.NODSetup
     let save: (UInt32, UInt32) -> Void
     let cancel: () -> Void
-    @State private var coverText: String
+    @State private var coverCode: UInt32
     @State private var bookText: String
     @State private var advanced = false
     init(setup: Workspace.NODSetup, save: @escaping (UInt32, UInt32) -> Void, cancel: @escaping () -> Void) {
         self.setup = setup; self.save = save; self.cancel = cancel
-        _coverText = State(initialValue: String(setup.suggestedCode))
+        _coverCode = State(initialValue: setup.suggestedCode)
         _bookText = State(initialValue: String(setup.suggestedBookID))
     }
-    var coverCode: UInt32? { UInt32(coverText) }
     var bookID: UInt32? {
         let text = bookText.trimmingCharacters(in: .whitespaces)
-        return !text.isEmpty && text.utf8.allSatisfy({ (48...57).contains($0) }) ? UInt32(text) : nil
+        guard text.utf8.allSatisfy({ (48...57).contains($0) }), let id = UInt32(text), id > 0 else { return nil }
+        return id
     }
-    var valid: Bool { coverCode.map { setup.codes.contains($0) } == true && bookID.map { $0 > 0 } == true }
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             Text("设置选书点").font(.title2.bold())
-            Text("目标：小时候的🐸开放 NOD（实验性）").foregroundStyle(.secondary)
-            Text("选书点是用笔轻点后、切换到这本书的那个点。它原来的声音会保留，其他音频点继续使用原码。")
-                .fixedSize(horizontal: false, vertical: true)
-            Picker("选书点读码", selection: $coverText) {
-                ForEach(setup.codes.sorted(), id: \.self) { code in
-                    Text(code == setup.suggestedCode ? "\(code)（原包第一个音频点）" : String(code)).tag(String(code))
+            Text("选择纸面上用于打开这本书的点读码。该点的声音会保留。")
+                .foregroundStyle(.secondary)
+            Picker("选书点读码", selection: $coverCode) {
+                ForEach(setup.codes, id: \.self) { code in
+                    Text(code == setup.suggestedCode ? "\(code)（原包第一个音频点）" : String(code)).tag(code)
                 }
             }
-            Text("默认点不一定是纸质书的封面。如果知道封面的实际点读码，请从列表中选择；目前不能自动识别纸面位置。")
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            DisclosureGroup("高级设置", isExpanded: $advanced) {
+            DisclosureGroup("书籍编号", isExpanded: $advanced) {
                 VStack(alignment: .leading, spacing: 8) {
                     TextField("本地书籍编号", text: $bookText)
-                    Text("已自动填写，用于区分点读包。同一支笔上的书籍编号应避免重复；通常无需修改。")
+                    Text("可沿用默认编号，或填写目标笔上尚未使用的编号。")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }.padding(.top, 10)
             }
-            if bookID == nil || bookID == 0 {
-                Text("请展开高级设置，输入 1…4294967295 的十进制书籍编号。").font(.callout).foregroundStyle(.red)
+            if bookID == nil {
+                Text("请输入 1…4294967295 的十进制书籍编号。").font(.callout).foregroundStyle(.red)
             }
             Divider()
-            Label("已验证文件结构和音频对应关系，尚未在 A8S 实机验证。", systemImage: "info.circle")
+            Label("开放 NOD 为实验性输出，尚待 A8S 实机验证。", systemImage: "info.circle")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
                 Button("取消", action: cancel).keyboardShortcut(.cancelAction)
-                Button("选择保存位置…") { if let coverCode, let bookID { save(coverCode, bookID) } }
-                    .keyboardShortcut(.defaultAction).disabled(!valid)
+                Button("选择保存位置…") { if let bookID { save(coverCode, bookID) } }
+                    .keyboardShortcut(.defaultAction).disabled(bookID == nil)
             }
         }.padding(24).frame(width: 500)
     }

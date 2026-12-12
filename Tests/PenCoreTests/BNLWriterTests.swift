@@ -66,6 +66,29 @@ final class BNLWriterTests: XCTestCase {
         XCTAssertThrowsError(try BNLWriter.build(header: header(), context: context, points: [.init(code: 100, mediaIDs: [2])], audio: [MP3TestFixture.tone]))
         XCTAssertThrowsError(try BNLWriter.build(header: header(), context: context, points: [point], audio: [Data([1,2,3])]))
     }
+    func testPortableBNLReimportKeepsMP3ContentWithoutSourcePadding() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let template = directory.appendingPathComponent("template-header.bin")
+        let input = directory.appendingPathComponent("padded.penpkg")
+        let output = directory.appendingPathComponent("padded.bnl")
+        try header().write(to: template)
+
+        let tagged = MP3TestFixture.tone + Data("TAG".utf8) + Data(repeating: 0, count: 125)
+        let points: [ReadingPackage.Point] = [.init(oid: 100_001, tracks: [0])]
+        let book = ReadingPackage(title: "Padding", points: points,
+                                  audio: [tagged + Data(repeating: 0, count: 640)])
+        try ReadingPackageConversion.encode(book).write(to: input)
+        var options = ReadingPackageConversion.Options()
+        options.template = template
+
+        _ = try ReadingPackageConversion.convert(input, to: output, as: .bnl, options: options)
+        let decoded = try ReadingPackageConversion.read(output, as: .bnl)
+        XCTAssertEqual(decoded.points, points)
+        XCTAssertEqual(decoded.audio, [tagged])
+    }
+
     func testGoGoConversionReportsSystemControlsAndPreservesRoutes() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let url = root.appendingPathComponent("samples/tadpole/GoGo默认卡-儿歌_364_581.bnf")

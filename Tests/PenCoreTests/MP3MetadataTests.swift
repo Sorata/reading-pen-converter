@@ -47,4 +47,33 @@ final class MP3MetadataTests: XCTestCase {
             XCTAssertNil(try BNFBook.strictAudioBounds(MP3TestFixture.tone + tag))
         }
     }
+
+    func testMP3ValidationUsesOffsetsRelativeToADataSlice() throws {
+        let mp3 = MP3TestFixture.tone
+        let tagged = mp3 + apeTag()
+        let buffer = Data(repeating: 42, count: 17) + tagged + Data([1, 2, 3])
+        let slice = buffer.dropFirst(17).dropLast(3)
+        XCTAssertNotEqual(slice.startIndex, 0)
+        let bounds = try XCTUnwrap(MP3Structure.bounds(slice))
+        XCTAssertEqual(bounds.audioStart, 0)
+        XCTAssertEqual(bounds.frameEnd, mp3.count)
+        XCTAssertEqual(bounds.contentEnd, tagged.count)
+        XCTAssertEqual(try MP3Decoder.validate(slice).sampleFrames, try MP3Decoder.validate(mp3).sampleFrames)
+        XCTAssertEqual(MP3Structure.join(slice, slice), MP3Structure.join(mp3, mp3))
+    }
+
+    func testJoiningManyClipsPreservesFrameOrderAndRemovesPerClipTags() throws {
+        let first = MP3TestFixture.tone
+        var second = first
+        second[2] ^= 1 // The MPEG private bit distinguishes frames without changing their format.
+        let input = Array(repeating: [first + apeTag(), second + Data(repeating: 0, count: 17)], count: 64)
+        let joined = try XCTUnwrap(MP3Structure.join(input.joined()))
+        var expected = Data()
+        for _ in input {
+            expected.append(first)
+            expected.append(second)
+        }
+        XCTAssertEqual(joined, expected)
+        XCTAssertNoThrow(try MP3Decoder.validate(joined))
+    }
 }

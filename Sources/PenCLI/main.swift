@@ -4,12 +4,27 @@ import PenCore
 import CRT
 #endif
 
-private func portableOptions(_ arguments: ArraySlice<String>) throws -> ReadingPackageConversion.Options {
+private func printJSON(_ value: some Encodable, escapingSlashes: Bool = false) throws {
+    let data: Data
+    if escapingSlashes {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        data = try encoder.encode(value)
+    } else {
+        data = try ReadingPackageConversion.encode(value)
+    }
+    print(String(decoding: data, as: UTF8.self))
+}
+
+private func portableOptions(_ arguments: ArraySlice<String>, forConversion: Bool = false) throws -> ReadingPackageConversion.Options {
     var options = ReadingPackageConversion.Options()
     var remaining = arguments
     var supplied = Set<String>()
     while let flag = remaining.popFirst() {
         guard supplied.insert(flag).inserted else { throw PenError.invalid("选项重复：\(flag)。") }
+        if !forConversion, ["--template", "--cover", "--book-id", "--revision", "--allow-lossy"].contains(flag) {
+            throw PenError.invalid("选项 \(flag) 仅用于 convert-as。")
+        }
         if flag == "--allow-lossy" {
             options.allowLossy = true
             continue
@@ -28,7 +43,7 @@ private func portableOptions(_ arguments: ArraySlice<String>) throws -> ReadingP
         case "--oid-map":
             options.oidMap = try ReadingPackageConversion.readOIDMap(URL(fileURLWithPath: value))
         case "--cover", "--book-id", "--revision":
-            guard let number = UInt32(value), String(number) == value else {
+            guard value.utf8.allSatisfy({ (48...57).contains($0) }), let number = UInt32(value) else {
                 throw PenError.invalid("选项 \(flag) 需要十进制无符号 32 位整数。")
             }
             if flag == "--cover" { options.coverOID = number }
@@ -80,14 +95,26 @@ func run() throws {
         return
     }
     guard args.count >= 2 else {
-        print("用法：penconvert inspect <文件>\n      penconvert scan <目录>\n      penconvert audit-bnf <目录>\n      penconvert extract-firmware <固件> <新目录>\n      penconvert convert-bnf-to-bnl <BNF> <The-Journey原始BNL模板> <新BNL> --audio-only\n      penconvert convert-bnl-to-bnf <BNL> <已验证v11单组BNF模板> <新BNF> --audio-only\n      penconvert extract-bnf <BNF文件> <新目录>\n      penconvert extract-bnl <BNL文件> <新目录>\n      penconvert rebuild-bnl <模板BNL> <解码目录> <新BNL文件>\n      penconvert convert-bnl-to-nod <BNL> <封面点读码十进制> <本地bookID十进制> <新NOD>")
-        print("      penconvert convert-kind <BNF或BNL>\n      penconvert convert-bnl-to-a8s <BNL> <输出文件夹>")
-        print("      penconvert convert-folder <模板目录> <文件夹> [其他文件夹或点读包…]")
-        print("      penconvert formats")
-        print("      penconvert convert-as <源包> <目标格式> <输出> [--source-format 格式] [--template 文件] [--source-template 文件] [--cover 码] [--book-id 书号] [--revision 版本] [--oid-map JSON] [--allow-lossy]")
-        print("      penconvert make-package <自制书清单.json> <输出.penpkg>")
-        print("      penconvert inspect-package <源包> [--source-format 格式] [--source-template GMV]")
-        print("inspect、scan、rebuild-bnl、convert-bnl-to-nod、convert-folder 输出 JSON；extract 输出结果摘要。不修改输入文件。")
+        print("""
+        用法：penconvert inspect <文件>
+              penconvert scan <目录>
+              penconvert audit-bnf <目录>
+              penconvert extract-firmware <固件> <新目录>
+              penconvert convert-bnf-to-bnl <BNF> <The-Journey原始BNL模板> <新BNL> --audio-only
+              penconvert convert-bnl-to-bnf <BNL> <已验证v11单组BNF模板> <新BNF> --audio-only
+              penconvert extract-bnf <BNF文件> <新目录>
+              penconvert extract-bnl <BNL文件> <新目录>
+              penconvert rebuild-bnl <模板BNL> <解码目录> <新BNL文件>
+              penconvert convert-bnl-to-nod <BNL> <封面点读码十进制> <本地bookID十进制> <新NOD>
+              penconvert convert-kind <BNF或BNL>
+              penconvert convert-bnl-to-a8s <BNL> <输出文件夹>
+              penconvert convert-folder <模板目录> <文件夹> [其他文件夹或点读包…]
+              penconvert formats
+              penconvert convert-as <源包> <目标格式> <输出> [--source-format 格式] [--template 文件] [--source-template 文件] [--cover 码] [--book-id 书号] [--revision 版本] [--oid-map JSON] [--allow-lossy]
+              penconvert make-package <自制书清单.json> <输出.penpkg>
+              penconvert inspect-package <源包> [--source-format 格式] [--source-template GMV] [--oid-map JSON]
+        inspect、scan、rebuild-bnl、convert-bnl-to-nod、convert-folder 输出 JSON；extract 输出结果摘要。不修改输入文件。
+        """)
         exit(1)
     }
     // Retain the explicit firmware argument accepted by previous CLI versions.
@@ -112,14 +139,14 @@ func run() throws {
         guard let target = ReadingPackage.Format(rawValue: args[2]) else {
             throw PenError.invalid("未知目标格式。请运行 penconvert formats。")
         }
-        let options = try portableOptions(args.dropFirst(4))
+        let options = try portableOptions(args.dropFirst(4), forConversion: true)
         let receipt = try ReadingPackageConversion.convert(url, to: URL(fileURLWithPath: args[3]), as: target, options: options)
-        print(String(decoding: try ReadingPackageConversion.encode(receipt), as: UTF8.self))
+        try printJSON(receipt)
     } else if args[0] == "make-package", args.count == 3 {
-        let manifest = try JSONDecoder().decode(PortableManifest.self, from: Data(contentsOf: url))
-        let package = try manifest.package(relativeTo: url.deletingLastPathComponent())
         let output = URL(fileURLWithPath: args[2])
         guard output.pathExtension.lowercased() == "penpkg" else { throw PenError.invalid("输出文件扩展名应为 .penpkg。") }
+        let manifest = try JSONDecoder().decode(PortableManifest.self, from: Data(contentsOf: url))
+        let package = try manifest.package(relativeTo: url.deletingLastPathComponent())
         try ReadingPackageConversion.encode(package).write(to: output, options: .withoutOverwriting)
     } else if args[0] == "inspect-package" {
         struct PackageSummary: Encodable {
@@ -133,13 +160,14 @@ func run() throws {
             let importNotes: [String]?
         }
         let options = try portableOptions(args.dropFirst(2))
-        let book = try ReadingPackageConversion.read(url, sourceTemplate: options.sourceTemplate, as: options.sourceFormat)
+        let original = try ReadingPackageConversion.read(url, sourceTemplate: options.sourceTemplate, as: options.sourceFormat)
+        let book = try original.remapping(options.oidMap)
         let summary = PackageSummary(title: book.title, format: book.sourceFormat, bookID: book.bookID, covers: book.coverOIDs,
                                      points: book.points, trackCount: book.audio.count, limitations: book.limitations,
                                      importNotes: book.importNotes)
-        print(String(decoding: try ReadingPackageConversion.encode(summary), as: UTF8.self))
+        try printJSON(summary)
     } else if args[0] == "inspect" {
-        print(String(decoding: try Inspector.inspect(url).json(), as: UTF8.self))
+        try printJSON(Inspector.inspect(url))
     } else if args[0] == "extract-firmware", args.count == 3 {
         let result = try FirmwareAudio.extract(url, to: URL(fileURLWithPath: args[2]))
         print("已导出 \(result.clips.count) 段 MP3。")
@@ -148,21 +176,18 @@ func run() throws {
         let template = try Data(contentsOf: URL(fileURLWithPath: args[2]), options: .mappedIfSafe)
         let result = try BNLToBNFConverter.convert(source, template: template, nonAudio: .omitWithReport)
         try ConversionFiles.save(result.data, report: result.report, to: URL(fileURLWithPath: args[3]))
-        let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        print(String(decoding: try encoder.encode(result.report), as: UTF8.self))
+        try printJSON(result.report, escapingSlashes: true)
     } else if args[0] == "convert-bnf-to-bnl", args.count == 5, args[4] == "--audio-only" {
         let template = try BNLBook(data: Data(contentsOf: URL(fileURLWithPath: args[2]), options: .mappedIfSafe), context: context)
         let book = try BNFBook(data: Data(contentsOf: url, options: .mappedIfSafe))
         let result = try BNFToBNLConverter.convert(book, template: template, systemControls: .omitWithReport)
         let destination = URL(fileURLWithPath: args[3])
         try ConversionFiles.save(result.data, report: result.report, to: destination, bnlContext: context)
-        let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        print(String(decoding: try encoder.encode(result.report), as: UTF8.self))
+        try printJSON(result.report, escapingSlashes: true)
     } else if args[0] == "convert-folder", args.count >= 3 {
         let sources = args.dropFirst(2).map { URL(fileURLWithPath: $0) }
         let report = FolderPackageConversion.convert(sources, templates: url)
-        let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        print(String(decoding: try encoder.encode(report), as: UTF8.self))
+        try printJSON(report)
     } else if args[0] == "convert-kind", args.count == 2 {
         if try A8SGameConversion.required(for: url) { print("nob") }
         else { print(try AudioPackageConversion.targetExtension(for: url)) }
@@ -184,8 +209,7 @@ func run() throws {
     } else if args[0] == "rebuild-bnl", args.count == 4 {
         let book = try BNLBook(data: Data(contentsOf: url, options: .mappedIfSafe), context: context)
         let result = try book.rebuild(decodedDirectory: URL(fileURLWithPath: args[2]), to: URL(fileURLWithPath: args[3]))
-        let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        print(String(decoding: try encoder.encode(result), as: UTF8.self))
+        try printJSON(result, escapingSlashes: true)
     } else if args[0] == "convert-bnl-to-nod", args.count == 5 {
         guard !args[2].isEmpty, args[2].utf8.allSatisfy({ (48...57).contains($0) }), let coverCode = UInt32(args[2]),
               !args[3].isEmpty, args[3].utf8.allSatisfy({ (48...57).contains($0) }), let bookID = UInt32(args[3]) else {
@@ -193,8 +217,7 @@ func run() throws {
         }
         let book = try BNLBook(data: Data(contentsOf: url, options: .mappedIfSafe), context: context)
         let result = try book.convertToOpenNOD(coverCode: coverCode, bookID: bookID, to: URL(fileURLWithPath: args[4]))
-        let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        print(String(decoding: try encoder.encode(result), as: UTF8.self))
+        try printJSON(result)
     } else if args[0] == "audit-bnf", args.count == 2 {
         struct Failure: Codable { let path: String; let reason: String }
         struct Report: Codable {
@@ -229,16 +252,14 @@ func run() throws {
         }
         let report = Report(evidenceScope: PackageConflicts.evidenceScope + " 首匹配模型按报告 packages 顺序；不代表设备实际目录排序。", complete: failures.isEmpty,
                             packages: packages, conflicts: PackageConflicts.detect(packages), failures: failures)
-        let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        print(String(decoding: try encoder.encode(report), as: UTF8.self))
+        try printJSON(report)
     } else if args[0] == "scan" {
         guard let files = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.isRegularFileKey]) else { throw PenError.invalid("无法读取目录") }
         var reports: [ArtifactReport] = []
         for case let path as URL in files where ["bnl", "bnf", "bin", "chp", "nob", "nod", "nos", "noc"].contains(path.pathExtension.lowercased()) {
             reports.append(try Inspector.inspect(path))
         }
-        let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        print(String(decoding: try encoder.encode(reports), as: UTF8.self))
+        try printJSON(reports)
     } else { throw PenError.invalid("未知命令：\(args[0])") }
 }
 do { try run() } catch {

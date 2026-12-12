@@ -40,6 +40,11 @@ public struct NODOpenBook: Sendable {
     static let fileLimit = 0xf7ffffff
     static let maximumRoutes = 100_000
 
+    struct AudioSpan: Hashable {
+        let offset: Int
+        let length: Int
+    }
+
     static func put(_ data: inout Data, _ offset: Int, _ value: UInt32) {
         for i in 0..<4 { data[offset + i] = UInt8(truncatingIfNeeded: value >> (8 * i)) }
     }
@@ -133,9 +138,13 @@ public struct NODOpenBook: Sendable {
             return Data(data[offset..<(offset + length)])
         }
         var seen = Set<Data>()
+        var audioBySpan: [AudioSpan: Data] = [:]
         func audio(_ offset: Int, _ length: Int, label: String) throws -> Data {
+            let span = AudioSpan(offset: offset, length: length)
+            if let value = audioBySpan[span] { return value }
             let value = Self.xor(try clip(start + offset, length, lower: start, upper: data.count - 128), key, phase: offset)
             try Self.validateAudio(value, label: label, seen: &seen)
+            audioBySpan[span] = value
             return value
         }
         var parsed: [NODRoute] = [], previous: UInt32 = 0

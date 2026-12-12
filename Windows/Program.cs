@@ -4,7 +4,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Diagnostics;
 using System.Drawing;
-using System.Drawing.Drawing2D;
 using System.IO;
 using System.Text;
 using System.Text.Json;
@@ -21,146 +20,154 @@ internal static class Program
         ApplicationConfiguration.Initialize();
         Application.Run(new MainWindow());
     }
+
+    internal static void OpenFolder(Form owner, string? path)
+    {
+        if (path is null) return;
+        try
+        {
+            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true })?.Dispose();
+        }
+        catch (Win32Exception error)
+        {
+            MessageBox.Show(owner, error.Message, owner.Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
 }
 
 internal sealed class MainWindow : Form
 {
-    private static readonly Color Accent = Color.FromArgb(32, 103, 90);
-    private static readonly Color Ink = Color.FromArgb(45, 48, 42);
-    private static readonly Color Muted = Color.FromArgb(75, 89, 80);
-    private static readonly Color Paper = Color.FromArgb(255, 250, 239);
-    private static readonly Color DropHighlight = Color.FromArgb(231, 246, 238);
-
-    private readonly Button pickButton = new()
-    {
-        Text = "选择点读包…",
-        AutoSize = true,
-        Padding = new Padding(10, 5, 10, 5),
-        Margin = new Padding(0, 0, 8, 0),
-        BackColor = Accent,
-        ForeColor = Color.White,
-        FlatStyle = FlatStyle.Flat,
-        UseVisualStyleBackColor = false,
-    };
-
-    private readonly Button showOutputButton = new()
-    {
-        Text = "打开输出文件夹",
-        AutoSize = true,
-        Padding = new Padding(10, 5, 10, 5),
-        Margin = Padding.Empty,
-        UseVisualStyleBackColor = true,
-        Visible = false,
-    };
-
-    private readonly Button skippedButton = new()
-    {
-        Text = "查看跳过详情",
-        AutoSize = true,
-        Padding = new Padding(10, 5, 10, 5),
-        Visible = false,
-    };
-
+    private readonly Button crossBrandButton = ActionButton("跨品牌转换…");
+    private readonly Button pickButton = ActionButton("选择 BNF、BNL…");
+    private readonly Button folderButton = ActionButton("选择文件夹…");
+    private readonly Button showOutputButton = ActionButton("打开输出文件夹");
+    private readonly Button skippedButton = ActionButton("查看跳过详情");
     private readonly Panel dropPanel = new()
     {
         Dock = DockStyle.Fill,
-        Margin = new Padding(0, 16, 0, 16),
-        Padding = new Padding(12),
-        BackColor = Paper,
+        Margin = new Padding(0, 0, 0, 12),
+        BorderStyle = BorderStyle.FixedSingle,
+        BackColor = SystemColors.Window,
+        ForeColor = SystemColors.WindowText,
     };
-
     private readonly Label status = new()
     {
         Dock = DockStyle.Fill,
-        AutoEllipsis = true,
-        ForeColor = Muted,
-        TextAlign = ContentAlignment.MiddleLeft,
+        AutoSize = true,
         Margin = new Padding(0, 8, 0, 0),
         AccessibleName = "转换状态",
     };
 
     private bool busy;
     private string? outputFolder;
+    private string skippedDetails = "";
 
     public MainWindow()
     {
         SuspendLayout();
         Text = "点读包转换";
         Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+        AutoScaleDimensions = new SizeF(96, 96);
         AutoScaleMode = AutoScaleMode.Dpi;
         ClientSize = new Size(530, 300);
         MinimumSize = new Size(485, 305);
         StartPosition = FormStartPosition.CenterScreen;
-        BackColor = Color.White;
-        ForeColor = Ink;
-
         var dropPrompt = new Label
         {
-            Text = "拖入 BNF、BNL 点读包或整个文件夹\n文件夹里的转换结果会保存到各原文件旁",
+            Text = "将点读包或文件夹拖到这里\n\nBNF、BNL 可批量转换，其他格式请一次拖入一本。",
             Dock = DockStyle.Fill,
+            Padding = new Padding(12),
             TextAlign = ContentAlignment.MiddleCenter,
-            Font = new Font(Font.FontFamily, 14, FontStyle.Bold),
-            ForeColor = Accent,
         };
         dropPanel.Controls.Add(dropPrompt);
-        dropPanel.Paint += (_, e) =>
-        {
-            var bounds = Rectangle.Inflate(dropPanel.ClientRectangle, -1, -1);
-            using var border = new Pen(Color.FromArgb(122, 163, 148))
-            {
-                DashStyle = DashStyle.Dash,
-            };
-            e.Graphics.DrawRectangle(border, bounds);
-        };
-
-        var actions = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            WrapContents = false,
-            Margin = Padding.Empty,
-        };
-        pickButton.FlatAppearance.BorderSize = 0;
-        var crossBrandButton = new Button
-        {
-            Text = "跨品牌转换…",
-            AutoSize = true,
-            Padding = new Padding(10, 5, 10, 5),
-        };
-        crossBrandButton.Click += (_, _) =>
-        {
-            if (busy)
-                return;
-            using var dialog = new CrossBrandDialog(RunConverterAsync);
-            dialog.ShowDialog(this);
-        };
-        actions.Controls.Add(pickButton);
-        actions.Controls.Add(crossBrandButton);
-        actions.Controls.Add(showOutputButton);
-        actions.Controls.Add(skippedButton);
 
         var layout = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
             ColumnCount = 1,
-            RowCount = 3,
-            Padding = new Padding(22),
+            RowCount = 4,
+            Padding = new Padding(20),
         };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));
+        for (int row = 1; row < layout.RowCount; row++)
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.Controls.Add(dropPanel, 0, 0);
-        layout.Controls.Add(actions, 0, 1);
+        layout.Controls.Add(ButtonRow(crossBrandButton, pickButton, folderButton), 0, 1);
         layout.Controls.Add(status, 0, 2);
+        layout.Controls.Add(ButtonRow(showOutputButton, skippedButton), 0, 3);
         Controls.Add(layout);
-        AcceptButton = pickButton;
+        AcceptButton = crossBrandButton;
 
+        ClearResult();
+        crossBrandButton.Click += (_, _) => OpenCrossBrand();
         pickButton.Click += ChoosePackage;
-        showOutputButton.Click += ShowOutput;
+        folderButton.Click += async (_, _) =>
+        {
+            using var open = new FolderBrowserDialog
+            {
+                Description = "选择要批量转换的文件夹，结果会保存到各原文件旁",
+                UseDescriptionForTitle = true,
+                ShowNewFolderButton = false,
+            };
+            if (open.ShowDialog(this) == DialogResult.OK)
+                await ConvertAsync([open.SelectedPath]);
+        };
+        showOutputButton.Click += (_, _) => Program.OpenFolder(this, outputFolder);
         skippedButton.Click += (_, _) => ShowError(skippedDetails);
+        FormClosing += (_, args) => { if (busy && args.CloseReason == CloseReason.UserClosing) args.Cancel = true; };
         EnableDrop(this);
         ResumeLayout(true);
+    }
+
+    private static Button ActionButton(string text) => new()
+    {
+        Text = text,
+        AutoSize = true,
+        Padding = new Padding(6, 3, 6, 3),
+        UseVisualStyleBackColor = true,
+        Margin = new Padding(0, 2, 6, 2),
+    };
+
+    private static FlowLayoutPanel ButtonRow(params Button[] buttons)
+    {
+        var row = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Margin = Padding.Empty,
+        };
+        row.Controls.AddRange(buttons);
+        return row;
+    }
+
+    private void OpenCrossBrand(string? sourcePath = null)
+    {
+        if (busy) return;
+        using var dialog = new CrossBrandDialog(RunConverterAsync, sourcePath);
+        dialog.ShowDialog(this);
+    }
+
+    private void ClearResult()
+    {
+        outputFolder = null;
+        skippedDetails = "";
+        status.Text = "";
+        showOutputButton.Visible = skippedButton.Visible = false;
+    }
+
+    private void SetBusy(bool value)
+    {
+        busy = value;
+        crossBrandButton.Enabled = pickButton.Enabled = folderButton.Enabled = !value;
+        showOutputButton.Enabled = skippedButton.Enabled = !value;
+    }
+
+    private void HighlightDrop(bool highlighted)
+    {
+        dropPanel.BackColor = highlighted ? SystemColors.Highlight : SystemColors.Window;
+        dropPanel.ForeColor = highlighted ? SystemColors.HighlightText : SystemColors.WindowText;
     }
 
     private void EnableDrop(Control control)
@@ -168,23 +175,19 @@ internal sealed class MainWindow : Form
         control.AllowDrop = true;
         control.DragEnter += (_, e) =>
         {
-            if (!busy && (e.AllowedEffect & DragDropEffects.Copy) != 0
-                && DroppedPackages(e) is not null)
-            {
-                e.Effect = DragDropEffects.Copy;
-                dropPanel.BackColor = DropHighlight;
-            }
-            else
-            {
-                e.Effect = DragDropEffects.None;
-            }
+            bool accepted = !busy && e.AllowedEffect.HasFlag(DragDropEffects.Copy) && DroppedPackages(e) is not null;
+            e.Effect = accepted ? DragDropEffects.Copy : DragDropEffects.None;
+            HighlightDrop(accepted);
         };
-        control.DragLeave += (_, _) => dropPanel.BackColor = Paper;
+        control.DragLeave += (_, _) => HighlightDrop(false);
         control.DragDrop += async (_, e) =>
         {
-            dropPanel.BackColor = Paper;
-            if (DroppedPackages(e) is { } source)
-                await ConvertAsync(source);
+            HighlightDrop(false);
+            if (busy || DroppedPackages(e) is not { } paths) return;
+            if (paths.Length == 1 && !Directory.Exists(paths[0]) && !IsBatchPackage(paths[0]))
+                BeginInvoke((Action)(() => OpenCrossBrand(paths[0])));
+            else
+                await ConvertAsync(paths);
         };
         foreach (Control child in control.Controls)
             EnableDrop(child);
@@ -192,13 +195,17 @@ internal sealed class MainWindow : Form
 
     private static string[]? DroppedPackages(DragEventArgs e)
     {
-        if (e.Data?.GetData(DataFormats.FileDrop) is string[] { Length: > 0 } files
-            && files.Any(path => Directory.Exists(path) || IsPackage(path)))
-            return files;
-        return null;
+        if (e.Data?.GetData(DataFormats.FileDrop) is not string[] { Length: > 0 } paths)
+            return null;
+        if (paths.Length == 1 && CrossBrandDialog.SupportsFile(paths[0]))
+            return paths;
+        if (paths.Any(Directory.Exists)) return paths;
+        // Keep ignoring unrelated files in a batch, but never discard a selected book.
+        var books = paths.Where(CrossBrandDialog.SupportsFile).ToArray();
+        return books.Length > 0 && books.All(IsBatchPackage) ? books : null;
     }
 
-    private static bool IsPackage(string path) =>
+    private static bool IsBatchPackage(string path) =>
         Path.GetExtension(path).ToLowerInvariant() is ".bnf" or ".bnl";
 
     private async void ChoosePackage(object? sender, EventArgs e)
@@ -236,13 +243,12 @@ internal sealed class MainWindow : Form
             await ConvertFoldersAsync(sources, sourceFolder);
             return;
         }
-        sources = sources.Where(IsPackage).ToArray();
+        sources = sources.Where(IsBatchPackage).ToArray();
         if (sources.Length == 0)
             return;
         bool batch = sources.Length > 1;
         string? singleOutput = null;
-        busy = true;
-        pickButton.Enabled = false;
+        SetBusy(true);
         var failures = new List<string>();
         try
         {
@@ -266,9 +272,7 @@ internal sealed class MainWindow : Form
                     return;
                 folder = Path.GetDirectoryName(singleOutput)!;
             }
-            showOutputButton.Visible = false;
-            skippedButton.Visible = false;
-            outputFolder = null;
+            ClearResult();
             for (int index = 0; index < sources.Length; index++)
             {
                 string source = sources[index];
@@ -297,29 +301,30 @@ internal sealed class MainWindow : Form
                 : converted == 0 ? "转换失败"
                 : singleFormat == "nob" ? "A8S 点读包已生成" : $"已保存 {Path.GetFileName(singleOutput)}";
             if (failures.Count > 0)
-                ShowError(string.Join(Environment.NewLine, failures));
+            {
+                skippedDetails = string.Join(Environment.NewLine, failures);
+                skippedButton.Text = "查看失败详情";
+                skippedButton.Visible = batch;
+                if (!batch) ShowError(skippedDetails);
+            }
         }
         catch (Exception error) when (error is Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException)
         {
+            ClearResult();
             status.Text = "转换失败";
             ShowError(error.Message);
         }
         finally
         {
-            busy = false;
-            pickButton.Enabled = true;
+            SetBusy(false);
         }
     }
 
-    private string skippedDetails = "";
-
     private async Task ConvertFoldersAsync(string[] sources, string sourceFolder)
     {
-        busy = true;
-        pickButton.Enabled = false;
-        showOutputButton.Visible = false;
-        skippedButton.Visible = false;
-        outputFolder = null;
+        SetBusy(true);
+        ClearResult();
+        skippedButton.Text = "查看跳过详情";
         status.Text = "正在扫描并转换文件夹…";
         try
         {
@@ -345,13 +350,13 @@ internal sealed class MainWindow : Form
         catch (Exception error) when (error is Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException or JsonException)
         {
             status.Text = "文件夹转换未完成";
+            skippedButton.Text = "查看失败详情";
             skippedDetails = error.Message;
             skippedButton.Visible = true;
         }
         finally
         {
-            busy = false;
-            pickButton.Enabled = true;
+            SetBusy(false);
         }
     }
 
@@ -439,20 +444,6 @@ internal sealed class MainWindow : Form
                 ? $"转换程序退出（代码 {process.ExitCode}）。"
                 : error);
         return await readOutput;
-    }
-
-    private void ShowOutput(object? sender, EventArgs e)
-    {
-        if (outputFolder is not { } folder)
-            return;
-        try
-        {
-            Process.Start(new ProcessStartInfo(folder) { UseShellExecute = true })?.Dispose();
-        }
-        catch (Win32Exception error)
-        {
-            ShowError(error.Message);
-        }
     }
 
     private void ShowError(string message) =>

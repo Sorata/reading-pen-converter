@@ -96,6 +96,9 @@ public struct BNFBook: Sendable {
                   length <= data.count - offsets[i] else { throw PenError.invalid("BNF 媒体分配表越界或重叠。") }
             media.append(Media(index: i, offset: offsets[i], allocationLength: length))
         }
+        // Each non-final allocation ends at the next offset, so this interval
+        // covers precisely the validated media allocations.
+        let mediaSpan = offsets[0]..<(offsets[mediaCount - 1] + lastLength)
         // Directory pages must not be interpreted with the media-first-sector rule.
         let commandLength = (layout.commandCount + 1) * 12
         guard layout.commandOrigin >= layout.bodyStart,
@@ -108,7 +111,7 @@ public struct BNFBook: Sendable {
                 guard !directorySpans[i].overlaps(directorySpans[j]) else { throw PenError.invalid("BNF 目录节相互重叠。") }
             }
         }
-        guard !media.contains(where: { item in directorySpans.contains(where: { $0.overlaps(item.offset..<(item.offset + item.allocationLength)) }) }) else {
+        guard !directorySpans.contains(where: { $0.overlaps(mediaSpan) }) else {
             throw PenError.invalid("BNF 目录与媒体区域重叠。")
         }
         var commands: [Command] = []
@@ -130,7 +133,7 @@ public struct BNFBook: Sendable {
                         let wordOffset = target + j * 4
                         let span = wordOffset..<(wordOffset + 4)
                         guard !directorySpans.contains(where: { $0.overlaps(span) }),
-                              !media.contains(where: { span.overlaps($0.offset..<($0.offset + $0.allocationLength)) }) else {
+                              !mediaSpan.overlaps(span) else {
                             throw PenError.invalid("BNF 播放列表引用与其他目录或媒体区域重叠。")
                         }
                         let value = try reader.word(wordOffset)

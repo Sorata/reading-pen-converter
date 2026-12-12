@@ -152,7 +152,9 @@ try {
     if ($usageStatus -ne 1 -or ($usage -join "`n") -notmatch 'penconvert inspect') {
         throw "The packaged converter could not start (exit $usageStatus)."
     }
-    $emptyBooks = Join-Path $stage '点读包'
+    # Keep this script ASCII so Windows PowerShell 5.1 preserves the fixture names.
+    $bookTitle = [string][char]0x70b9 + [char]0x8bfb
+    $emptyBooks = Join-Path $stage ($bookTitle + [char]0x5305)
     [void] (New-Item -ItemType Directory -Path $emptyBooks)
     $folderJSON = Invoke-Native $converter @('convert-folder', $templates, $emptyBooks) | Out-String
     $folderResult = $folderJSON | ConvertFrom-Json
@@ -163,12 +165,13 @@ try {
     $fixture = Get-Content -Raw -LiteralPath (Join-Path $repo 'Tests\PenCoreTests\MP3TestFixture.swift')
     $tone = [regex]::Match($fixture, 'base64Encoded: "([A-Za-z0-9+/=]+)"')
     if (-not $tone.Success) { throw 'Could not read the MP3 test fixture.' }
-    [IO.File]::WriteAllBytes((Join-Path $stage 'tone.mp3'), [Convert]::FromBase64String($tone.Groups[1].Value))
+    $toneBytes = [Convert]::FromBase64String($tone.Groups[1].Value)
+    [IO.File]::WriteAllBytes((Join-Path $stage 'tone.mp3'), $toneBytes)
     $manifest = Join-Path $stage 'book.json'
     $portable = Join-Path $stage 'book.penpkg'
     $dab = Join-Path $stage 'book.dab'
     $book = @{
-        title = '点读'
+        title = $bookTitle
         coverOIDs = @(50001)
         points = @(
             @{ oid = 50001; files = @('tone.mp3') }
@@ -184,6 +187,32 @@ try {
     if ($dabBytes[0x154] -ne 3 -or [BitConverter]::ToString($dabBytes, 4, 4) -ne 'B5-E3-B6-C1' -or
         $summary.covers[0] -ne 50001 -or $bodyPoint.playback -ne 'cycle' -or $bodyPoint.tracks.Count -ne 2) {
         throw 'The packaged converter failed the GB18030 DAB v3 round trip.'
+    }
+    $map = Join-Path $stage 'oid-map.json'
+    [IO.File]::WriteAllText($map, '{"50001":50002}', [Text.UTF8Encoding]::new($false))
+    $mapped = Invoke-Native $converter @('inspect-package', $dab, '--source-format', 'dab-v3', '--oid-map', $map) |
+        Out-String | ConvertFrom-Json
+    if ($mapped.covers[0] -ne 50002 -or @($mapped.points | Where-Object oid -EQ 50002).Count -ne 1) {
+        throw 'The packaged converter could not resolve a remapped cover code.'
+    }
+
+    # Model an installed DAS in slot 1 and replace its second body track with a longer clip.
+    $installed = Join-Path $stage 'installed.das'
+    [Array]::Copy([BitConverter]::GetBytes([uint32]0xfecf), 0, $dabBytes, 0x150, 4)
+    [IO.File]::WriteAllBytes($installed, $dabBytes)
+    [IO.File]::WriteAllBytes((Join-Path $stage 'longer.mp3'), [byte[]]($toneBytes + $toneBytes))
+    $book.points[1].files[1] = 'longer.mp3'
+    [IO.File]::WriteAllText($manifest, ($book | ConvertTo-Json -Depth 5 -Compress), [Text.UTF8Encoding]::new($false))
+    $replacement = Join-Path $stage 'replacement.penpkg'
+    $das = Join-Path $stage 'book.das'
+    Invoke-Native $converter @('make-package', $manifest, $replacement)
+    $null = Invoke-Native $converter @('convert-as', $replacement, 'das', $das, '--template', $installed)
+    $summary = Invoke-Native $converter @('inspect-package', $das, '--source-format', 'das') | Out-String | ConvertFrom-Json
+    $bodyPoint = $summary.points | Where-Object oid -EQ 25001
+    if ((Get-Item -LiteralPath $das).Length -ne ($dabBytes.Length + $toneBytes.Length) -or
+        $summary.covers[0] -ne 50001 -or $bodyPoint.playback -ne 'cycle' -or
+        $bodyPoint.tracks.Count -ne 2 -or $bodyPoint.tracks[0] -eq $bodyPoint.tracks[1]) {
+        throw 'The packaged converter failed the installed DAS template round trip.'
     }
     $env:Path = $originalPath
     # PowerShell's CI wrapper propagates the last native exit code after this script returns.

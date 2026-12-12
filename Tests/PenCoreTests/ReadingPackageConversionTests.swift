@@ -71,6 +71,134 @@ final class ReadingPackageConversionTests: XCTestCase {
         XCTAssertEqual(rebuilt.audio[route.tracks[0]], MP3Structure.join(joined, original.audio[1]))
     }
 
+    func testNOBKeepsCycleWhenAnAdditionalCoverBecomesABodyPoint() throws {
+        let folder = try workspace()
+        var original = try book(playback: .cycle, hasCover: true)
+        original.coverOIDs.append(oid)
+        let input = folder.appendingPathComponent("input.penpkg")
+        let output = folder.appendingPathComponent("\(cover).nob")
+        try converter.encode(original).write(to: input)
+
+        XCTAssertThrowsError(try converter.convert(input, to: output, as: .nob))
+        var options = ReadingPackageConversion.Options()
+        options.allowLossy = true
+        let report = try converter.convert(input, to: output, as: .nob, options: options)
+        let rebuilt = try converter.read(output)
+        XCTAssertEqual(report.changes.count, 1)
+        XCTAssertEqual(rebuilt.coverOIDs, [cover])
+        XCTAssertEqual(rebuilt.points.first(where: { $0.oid == oid })?.playback, .cycle)
+        try original.verifyAudio(in: rebuilt)
+    }
+
+    func testExplicitBookMetadataRequiresATargetThatWritesIt() throws {
+        let folder = try workspace()
+        let input = folder.appendingPathComponent("input.penpkg")
+        try converter.encode(book(hasCover: true)).write(to: input)
+
+        let nob = folder.appendingPathComponent("\(cover).nob")
+        var options = ReadingPackageConversion.Options()
+        options.bookID = 221
+        XCTAssertThrowsError(try converter.convert(input, to: nob, as: .nob, options: options)) {
+            XCTAssertTrue($0.localizedDescription.contains("书号"))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: nob.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: nob.appendingPathExtension("conversion.json").path))
+
+        let nod = folder.appendingPathComponent("output.nod")
+        options.revision = 5
+        XCTAssertThrowsError(try converter.convert(input, to: nod, as: .nod, options: options)) {
+            XCTAssertTrue($0.localizedDescription.contains("修订号"))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: nod.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: nod.appendingPathExtension("conversion.json").path))
+
+        let penpkg = folder.appendingPathComponent("output.penpkg")
+        _ = try converter.convert(input, to: penpkg, as: .penpkg, options: options)
+        let rebuilt = try converter.read(penpkg)
+        XCTAssertEqual(rebuilt.bookID, 221)
+        XCTAssertEqual(rebuilt.revision, 5)
+    }
+
+    func testRequiredTemplateIsCheckedBeforeLoadingSource() throws {
+        let folder = try workspace()
+        let input = folder.appendingPathComponent("missing.penpkg")
+        let formats: [ReadingPackage.Format] = [.bnl, .bnf, .bnf10, .t6nod, .gmv]
+        for format in formats {
+            let output = folder.appendingPathComponent("out.\(format.fileExtension)")
+            XCTAssertThrowsError(try converter.convert(input, to: output, as: format)) { error in
+                XCTAssertTrue(error.localizedDescription.contains("模板"), format.rawValue)
+            }
+            XCTAssertFalse(FileManager.default.fileExists(atPath: output.path))
+        }
+    }
+
+    func testOIDMapRejectsConflictingRepeatedKeysIncludingEscapedKeys() throws {
+        let folder = try workspace()
+        let map = folder.appendingPathComponent("oid-map.json")
+        let repeated = #"{"1234": 5678, "1234": 9012}"#
+        let escapedRepeat = #"{"1234": 5678, "\u0031234": 9012}"#
+        for input in [repeated, escapedRepeat] {
+            try Data(input.utf8).write(to: map)
+            XCTAssertThrowsError(try converter.readOIDMap(map)) {
+                XCTAssertTrue($0.localizedDescription.contains("重复的源点读码"))
+            }
+        }
+
+        let valid = #"{"\u0031234": 5678, "1235": 9012}"#
+        for encoding in [String.Encoding.utf8, .utf16, .utf32LittleEndian] {
+            try XCTUnwrap(valid.data(using: encoding)).write(to: map)
+            XCTAssertEqual(try converter.readOIDMap(map), [1234: 5678, 1235: 9012])
+        }
+    }
+
+    func testCompetingPackageSavesPublishAMatchingReceipt() throws {
+        let folder = try workspace()
+        let output = folder.appendingPathComponent("并发.penpkg")
+        let receipt = output.appendingPathExtension("conversion.json")
+
+        DispatchQueue.concurrentPerform(iterations: 16) { writer in
+            try? ConversionFiles.save(Data([UInt8(writer)]), report: ["writer": UInt8(writer)], to: output)
+        }
+
+        let package = try Data(contentsOf: output)
+        let report = try JSONDecoder().decode([String: UInt8].self, from: Data(contentsOf: receipt))
+        XCTAssertEqual(package, Data([try XCTUnwrap(report["writer"])]))
+        XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: folder.path)),
+                       [output.lastPathComponent, receipt.lastPathComponent])
+    }
+
+    func testLateFileCollisionPreservesTheCompetingFile() throws {
+        let folder = try workspace()
+        let fm = FileManager.default
+        let original = Data("competitor".utf8)
+        let packageCollision = folder.appendingPathComponent("package.penpkg")
+        let orphanReceipt = packageCollision.appendingPathExtension("conversion.json")
+        XCTAssertThrowsError(try ConversionFiles.save(Data([0]), report: RacingReport(file: packageCollision, bytes: original),
+                                                      to: packageCollision))
+        XCTAssertEqual(try Data(contentsOf: packageCollision), original)
+        XCTAssertFalse(fm.fileExists(atPath: orphanReceipt.path))
+
+        let blockedPackage = folder.appendingPathComponent("receipt.penpkg")
+        let receiptCollision = blockedPackage.appendingPathExtension("conversion.json")
+        XCTAssertThrowsError(try ConversionFiles.save(Data([1]), report: RacingReport(file: receiptCollision, bytes: original),
+                                                      to: blockedPackage))
+        XCTAssertFalse(fm.fileExists(atPath: blockedPackage.path))
+        XCTAssertEqual(try Data(contentsOf: receiptCollision), original)
+        XCTAssertEqual(Set(try fm.contentsOfDirectory(atPath: folder.path)),
+                       [packageCollision.lastPathComponent, receiptCollision.lastPathComponent])
+    }
+
+    private struct RacingReport: Encodable {
+        let file: URL
+        let bytes: Data
+
+        func encode(to encoder: Encoder) throws {
+            try bytes.write(to: file, options: .withoutOverwriting)
+            var container = encoder.singleValueContainer()
+            try container.encode("report")
+        }
+    }
+
     func testT6ToNOBAndBackPreservesOrderedAudio() throws {
         let folder = try workspace()
         let original = try book()
@@ -101,6 +229,16 @@ final class ReadingPackageConversionTests: XCTestCase {
         let last = try converter.read(back)
         try original.verifyAudio(in: last)
         XCTAssertEqual(last.bookID, 121)
+    }
+
+    func testT6SharedAudioSpanPreservesTracksAtSameOffsetWithDifferentLengths() throws {
+        let full = MP3TestFixture.tone + MP3TestFixture.tone
+        let prefixLength = MP3TestFixture.tone.count
+        let data = try t6Template(clip: full, sharedPrefix: prefixLength)
+        let result = try PortableNOD.read(data, title: "T6")
+
+        XCTAssertEqual(result.points, [.init(oid: oid, tracks: [0, 1, 0])])
+        XCTAssertEqual(result.audio, [full, MP3TestFixture.tone])
     }
 
     func testGMVTemplateAndCrossFormatRoundTripForBothAddressModes() throws {
@@ -250,10 +388,9 @@ final class ReadingPackageConversionTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
     }
 
-    private func t6Template() throws -> Data {
+    private func t6Template(clip: Data = MP3TestFixture.tone, sharedPrefix: Int? = nil) throws -> Data {
         let key = Data(repeating: 41, count: 64)
         let ext = Data(#"{"name":"template"}"#.utf8)
-        let clip = MP3TestFixture.tone
         let recordAt = 0x1a4 + ext.count
         let indexAt = recordAt + 0x6c
         let audioAt = indexAt + 0x34
@@ -271,6 +408,10 @@ final class ReadingPackageConversionTests: XCTestCase {
         body.append(NODOpenBook.xor(ext, key, phase: 0x1a4))
         var record = Data(repeating: 0, count: 0x6c)
         put(&record, 4, UInt32(clip.count))
+        if let sharedPrefix {
+            put(&record, 12, UInt32(sharedPrefix))
+            put(&record, 20, UInt32(clip.count))
+        }
         put(&record, 0x60, 2)
         body.append(record)
         var row = Data(repeating: 0, count: 0x34)

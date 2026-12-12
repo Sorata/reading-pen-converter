@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#endif
 
 public enum ConversionFiles {
     /// Saves a newly generated package and its scope/validation receipt together.
@@ -37,8 +40,69 @@ public enum ConversionFiles {
         }
         let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let receiptData = try encoder.encode(report)
-        try data.write(to: destination, options: .withoutOverwriting)
-        do { try receiptData.write(to: receipt, options: .withoutOverwriting) }
-        catch { try? fm.removeItem(at: destination); throw error }
+        let staging = destination.deletingLastPathComponent().appendingPathComponent(".penconvert-\(UUID().uuidString)")
+        try fm.createDirectory(at: staging, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: staging) }
+        let stagedPackage = staging.appendingPathComponent("package")
+        let stagedReceipt = staging.appendingPathComponent("receipt")
+        try data.write(to: stagedPackage, options: .withoutOverwriting)
+        try receiptData.write(to: stagedReceipt, options: .withoutOverwriting)
+
+        // Publish the complete receipt before publishing the package.
+        let stagedIdentity = FileIdentity(stagedReceipt)
+        let receiptWasRenamed = try publish(stagedReceipt, bytes: receiptData, to: receipt)
+        let receiptIdentity = receiptWasRenamed ? stagedIdentity : FileIdentity(receipt)
+        do {
+            try publish(stagedPackage, bytes: data, to: destination)
+        } catch {
+            if let receiptIdentity, FileIdentity(receipt) == receiptIdentity,
+               (try? Data(contentsOf: receipt)) == receiptData {
+                try? fm.removeItem(at: receipt)
+            }
+            throw error
+        }
+    }
+
+    private struct FileIdentity: Equatable {
+        let volume: UInt64
+        let number: UInt64
+
+        init?(_ url: URL) {
+            guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+                  let volume = attributes[.systemNumber] as? NSNumber,
+                  let number = attributes[.systemFileNumber] as? NSNumber, number.uint64Value != 0,
+                  attributes[.type] as? FileAttributeType == .typeRegular else { return nil }
+            self.volume = volume.uint64Value
+            self.number = number.uint64Value
+        }
+    }
+
+    @discardableResult
+    private static func publish(_ staged: URL, bytes: Data, to final: URL) throws -> Bool {
+        #if os(Windows)
+        // Foundation's Windows move uses MoveFileExW without replacement.
+        try FileManager.default.moveItem(at: staged, to: final)
+        return true
+        #elseif canImport(Darwin)
+        return try staged.withUnsafeFileSystemRepresentation { from in
+            try final.withUnsafeFileSystemRepresentation { to in
+                guard let from, let to else { throw CocoaError(.fileWriteInvalidFileName) }
+                guard renamex_np(from, to, UInt32(RENAME_EXCL)) != 0 else { return true }
+                let failure = errno
+                if failure == ENOTSUP || failure == EOPNOTSUPP {
+                    // Removable volumes may lack an exclusive rename operation.
+                    try bytes.write(to: final, options: .withoutOverwriting)
+                    return false
+                } else if failure == EEXIST {
+                    throw CocoaError(.fileWriteFileExists)
+                } else {
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(failure), userInfo: [NSFilePathErrorKey: final.path])
+                }
+            }
+        }
+        #else
+        try bytes.write(to: final, options: .withoutOverwriting)
+        return false
+        #endif
     }
 }

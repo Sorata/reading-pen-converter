@@ -24,25 +24,30 @@ enum PortableNOB {
         let mask = data.subdata(in: 0x300..<0x340)
         let common = mask.allSatisfy({ $0 == 0 })
             && (try? data.readingSlice(startMarker, 12, before: audioStart)) == Data("COMMON_AUDIO".utf8)
-        let headerCover = try data.u32(common ? 0x3c : 0x38)
         if common { header.replaceSubrange(0x300..<0x340, with: NODOpenBook.verification) }
         guard NODOpenBook.crc(header) == expectedCRC else { throw PenError.invalid("NOB 头部校验错误。") }
         let key = Data(zip(mask, NODOpenBook.verification).map { $0 ^ $1 })
         guard common || key.prefix(32).elementsEqual(key.suffix(32)) else {
             throw PenError.invalid("NOB 音频参数不受支持。")
         }
+        let rows = stride(from: indexStart, to: indexStart + indexLength, by: 12)
+        let nativeCover = try data.u32(0x3c)
+        let shortIndex = try !common && nativeCover != 0 && rows.contains { row in
+            try data.u32(row) == nativeCover && data.u16(row + 4) == 7 && data.u16(row + 6) == 4
+        }
+        let headerCover = common || shortIndex ? nativeCover : try data.u32(0x38)
 
         var clips = ReadingAudioIndex()
         var offsets: [Int: (size: Int, track: Int)] = [:]
         var seen = Set<UInt32>(), covers: [UInt32] = []
         var points: [ReadingPackage.Point] = []
         var limitations: [ReadingPackage.Limitation] = []
-        for row in stride(from: indexStart, to: indexStart + indexLength, by: 12) {
+        for row in rows {
             let oid = try data.u32(row), kind = try data.u16(row + 4), headerSize = try data.u16(row + 6)
             guard oid > 0, seen.insert(oid).inserted else { throw PenError.invalid("NOB 有重复或无效点读码。") }
             let record = Int(try data.u32(row + 8))
             guard record >= recordsStart, record < indexStart else { throw PenError.invalid("NOB 点位记录越界。") }
-            guard kind == 1 || kind == 7, headerSize == 12 else {
+            guard kind == 1 || kind == 7, headerSize == 12 || (shortIndex && headerSize == 4) else {
                 limitations.append(.init("NOB 动作类型 \(kind)。", oid: oid))
                 continue
             }

@@ -3,6 +3,19 @@ import XCTest
 @testable import PenCore
 
 final class NOBV3Tests: XCTestCase {
+    func testNativeEncryptedNOBWithShortIndexMetadata() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let source = root.appendingPathComponent("导出固件/小蝌蚪导出固件/system/book/17598.nob")
+        guard FileManager.default.fileExists(atPath: source.path) else { throw XCTSkip("本地 NOB 样本未下载。") }
+        let book = try ReadingPackageConversion.read(source, as: .nob)
+
+        XCTAssertEqual(book.coverOIDs, [64_867])
+        XCTAssertEqual(book.points.count, 948)
+        XCTAssertEqual(book.points.first?.oid, 10_001)
+        XCTAssertTrue(book.points.allSatisfy { $0.tracks.count == 1 && $0.playback == .ordered })
+        XCTAssertTrue(book.limitations.isEmpty)
+    }
+
     func testQuizOnlyAnswerRemainsIndexedWithSilentAudio() throws {
         let cover: UInt32 = 96_000_000
         let answer = cover + 1

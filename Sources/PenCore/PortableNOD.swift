@@ -56,6 +56,15 @@ enum PortableNOD {
                let displayName = metadata["name"] as? String, !displayName.isEmpty { name = displayName }
         }
         var clips = ReadingAudioIndex(), points: [ReadingPackage.Point] = []
+        var tracksBySpan: [NODOpenBook.AudioSpan: Int] = [:]
+        func audioTrack(offset: Int, length: Int) throws -> Int {
+            let span = NODOpenBook.AudioSpan(offset: offset, length: length)
+            if let track = tracksBySpan[span] { return track }
+            let cipher = try data.readingSlice(start + offset, length, before: last)
+            let track = clips.insert(NODOpenBook.xor(cipher, key, phase: offset))
+            tracksBySpan[span] = track
+            return track
+        }
         var limitations: [ReadingPackage.Limitation] = []
         var previous: UInt32 = 0
         for row in stride(from: index, to: start, by: indexSize) {
@@ -83,8 +92,7 @@ enum PortableNOD {
             for pair in stride(from: 0, to: 0x20, by: 8) {
                 let offset = Int(try meta.u32(pair)), bytes = Int(try meta.u32(pair + 4))
                 guard bytes > 0 else { continue }
-                let cipher = try data.readingSlice(start + offset, bytes, before: last)
-                tracks.append(clips.insert(NODOpenBook.xor(cipher, key, phase: offset)))
+                tracks.append(try audioTrack(offset: offset, length: bytes))
             }
             guard !tracks.isEmpty else { throw PenError.invalid("T6 NOD 普通点位没有音频。") }
             points.append(.init(oid: oid, tracks: tracks))
@@ -93,9 +101,8 @@ enum PortableNOD {
         let coverLength = Int(try head.u32(0xb4))
         if coverLength > 0 {
             let offset = Int(try head.u32(0xb0))
-            let bytes = NODOpenBook.xor(try data.readingSlice(start + offset, coverLength, before: last), key, phase: offset)
-            _ = try MP3Decoder.validate(bytes)
-            let track = clips.insert(bytes)
+            let track = try audioTrack(offset: offset, length: coverLength)
+            _ = try MP3Decoder.validate(clips.audio[track])
             covers = try stride(from: 0x90, to: 0xb0, by: 4).map { try head.u32($0) }.filter { $0 > 0 }
             let ordinary = Set(points.map(\.oid))
             if covers.isEmpty || Set(covers).count != covers.count || !ordinary.isDisjoint(with: covers) {

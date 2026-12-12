@@ -17,7 +17,7 @@ public enum BNFWriter {
         try write(template: template, points: points, audio: audio, playbackModes: [:])
     }
 
-    static func write(template: Data, points: [BNLWritePoint], audio: [Data],
+    static func write(template: Data, points: [BNLWritePoint], audio sourceAudio: [Data],
                       playbackModes: [UInt32: UInt16], legacyV10: Bool = false) throws -> Data {
         let template = Data(template)
         if !legacyV10 { try BNFTemplateProfile.validate(template) }
@@ -27,8 +27,8 @@ public enum BNFWriter {
         guard let first = ordered.first, let last = ordered.last,
               Set(ordered.map(\.code)).count == ordered.count,
               UInt64(last.code) - UInt64(first.code) < 1_000_000,
-              !audio.isEmpty, audio.count <= 65535,
-              ordered.allSatisfy({ $0.mediaIDs.count <= 30 && $0.mediaIDs.allSatisfy { audio.indices.contains($0) } }),
+              !sourceAudio.isEmpty, sourceAudio.count <= 65535,
+              ordered.allSatisfy({ $0.mediaIDs.count <= 30 && $0.mediaIDs.allSatisfy { sourceAudio.indices.contains($0) } }),
               let prototype = book.commands.first(where: { $0.type == 2 }),
               book.commands.last?.type == 10 else { throw PenError.invalid("BNF 输入码段、播放表或模板系统记录不受支持。") }
         let writeRange: ClosedRange<UInt32>
@@ -42,9 +42,13 @@ public enum BNFWriter {
             guard first.code >= 100000 else { throw PenError.invalid("BNF v11 正文码须至少为 100000。") }
             writeRange = first.code...last.code
         }
-        for bytes in audio {
-            guard !bytes.isEmpty, bytes.count <= Int(UInt32.max), MP3Structure.bounds(bytes) != nil else { throw PenError.invalid("BNF 音频必须为完整 MP3。") }
-            _ = try MP3Decoder.validate(bytes)
+        let audio = try sourceAudio.map { bytes in
+            guard let bounds = MP3Structure.bounds(bytes), bounds.contentEnd <= Int(UInt32.max) else {
+                throw PenError.invalid("BNF 音频必须为完整 MP3。")
+            }
+            let content = bounds.padding == 0 ? bytes : Data(bytes.prefix(bounds.contentEnd))
+            _ = try MP3Decoder.validate(content)
+            return content
         }
         func aligned(_ n: Int) -> Int { (n + 511) / 512 * 512 }
         func read(_ q: Int, _ n: Int) throws -> Data {
@@ -164,7 +168,9 @@ public enum BNFWriter {
               verified.media.count == audio.count else { throw PenError.invalid("BNF 写出后的码段或播放顺序回读不一致。") }
         for i in audio.indices {
             let bytes = try verified.decodedMediaAllocation(at: i)
-            guard bytes.prefix(audio[i].count) == audio[i], bytes.dropFirst(audio[i].count).allSatisfy({ $0 == 255 }) else {
+            guard bytes.prefix(audio[i].count) == audio[i],
+                  bytes.dropFirst(audio[i].count).allSatisfy({ $0 == 255 }),
+                  try BNFBook.strictAudioBounds(bytes) != nil else {
                 throw PenError.invalid("BNF 写出后的媒体回读不一致。")
             }
         }

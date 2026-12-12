@@ -77,6 +77,30 @@ final class PIYOBookTests: XCTestCase {
         }
     }
 
+    func testPortablePIYOReimportKeepsMP3ContentWithoutSourcePadding() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let input = directory.appendingPathComponent("padded.penpkg")
+        let reference = directory.appendingPathComponent("template.bxl")
+        try template().write(to: reference)
+        let tagged = MP3TestFixture.tone + Data("TAG".utf8) + Data(repeating: 0, count: 125)
+        let points: [ReadingPackage.Point] = [.init(oid: oid + 1, tracks: [0])]
+        let book = ReadingPackage(title: "Padding", points: points,
+                                  audio: [tagged + Data(repeating: 0, count: 640)])
+        try ReadingPackageConversion.encode(book).write(to: input)
+        var options = ReadingPackageConversion.Options()
+        options.template = reference
+
+        for format: ReadingPackage.Format in [.piyoBNL, .bxl] {
+            let output = directory.appendingPathComponent("padded." + format.fileExtension)
+            _ = try ReadingPackageConversion.convert(input, to: output, as: format, options: options)
+            let decoded = try ReadingPackageConversion.read(output, as: format)
+            XCTAssertEqual(decoded.points, points)
+            XCTAssertEqual(decoded.audio, [tagged])
+        }
+    }
+
     func testRejectsUnsupportedSecondaryRoutesAndNoncontiguousOutput() throws {
         let native = template()
         var modified = native

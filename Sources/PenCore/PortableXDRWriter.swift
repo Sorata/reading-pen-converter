@@ -84,10 +84,10 @@ enum PortableXDRWriter {
             NODOpenBook.put(&data, entry, UInt32(data.count))
             NODOpenBook.put(&data, entry + 4, UInt32(track.count))
             let marker = UInt8.random(in: 1...254)
+            var encoded = track
+            PortableXDR.xorAudio(&encoded, key: marker, mask: 0x52)
             data.append(marker)
-            data.append(contentsOf: track.enumerated().map { index, byte in
-                byte ^ (index.isMultiple(of: 2) ? marker : marker ^ 0x52)
-            })
+            data.append(encoded)
         }
 
         var bitmap = Data(repeating: 0, count: 8192)

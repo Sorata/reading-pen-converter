@@ -35,6 +35,25 @@ public struct ReadingPackage: Codable, Equatable, Sendable {
 
         public static let outputFormats = allCases
 
+        public enum TemplatePolicy: Equatable, Sendable {
+            case none, required, sourceOrTemplate
+        }
+
+        /// Native data retained in a compatible source can substitute for a target template.
+        public var targetTemplatePolicy: TemplatePolicy {
+            switch self {
+            case .bnl, .bnf, .bnf10, .t6nod, .gmv: return .required
+            case .bxl, .piyoBNL, .dar, .das, .unb: return .sourceOrTemplate
+            case .penpkg, .nob, .nod, .dab, .dab3: return .none
+            }
+        }
+
+        public var supportsBookID: Bool { [.penpkg, .nod, .t6nod, .gmv].contains(self) }
+        public var supportsRevision: Bool { self == .penpkg || self == .gmv }
+
+        /// An installed DAS may impose additional restrictions from its template.
+        public var storesCoverOIDs: Bool { [.penpkg, .nob, .nod, .dab, .dab3, .das].contains(self) }
+
         var restoresXDRSource: Bool { self == .dar || self == .das || self == .unb }
 
         public var fileExtension: String {
@@ -131,7 +150,12 @@ struct ReadingAudioIndex {
     private var indices: [Data: Int] = [:]
 
     mutating func insert(_ bytes: Data) -> Int {
+        insert(bytes, validating: { _ in })
+    }
+
+    mutating func insert(_ bytes: Data, validating validate: (Data) throws -> Void) rethrows -> Int {
         if let known = indices[bytes] { return known }
+        try validate(bytes)
         let id = audio.count
         audio.append(bytes)
         indices[bytes] = id
