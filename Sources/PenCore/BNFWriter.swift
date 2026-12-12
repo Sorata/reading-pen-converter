@@ -1,7 +1,6 @@
 import Foundation
 
-/// Experimental v11 writer based on an audited single-group v11 profile. It creates
-/// new section positions; opaque device/book identity fields remain the template's.
+/// Rebuilds verified single-group layouts using native templates.
 public enum BNFWriter {
     public static let templateProfile = BNFTemplateProfile.identifier
     public static let limitations = [
@@ -15,19 +14,34 @@ public enum BNFWriter {
     ]
 
     public static func write(template: Data, points: [BNLWritePoint], audio: [Data]) throws -> Data {
+        try write(template: template, points: points, audio: audio, playbackModes: [:])
+    }
+
+    static func write(template: Data, points: [BNLWritePoint], audio: [Data],
+                      playbackModes: [UInt32: UInt16], legacyV10: Bool = false) throws -> Data {
         let template = Data(template)
-        try BNFTemplateProfile.validate(template)
+        if !legacyV10 { try BNFTemplateProfile.validate(template) }
         let book = try BNFBook(data: template), codec = try BNFCodec(fileHeader: template)
+        if legacyV10 { try BNFTemplateProfile.validateV10(template, book: book, codec: codec) }
         let ordered = points.sorted { $0.code < $1.code }
-        guard let first = ordered.first, let last = ordered.last, first.code >= 100000,
+        guard let first = ordered.first, let last = ordered.last,
               Set(ordered.map(\.code)).count == ordered.count,
               UInt64(last.code) - UInt64(first.code) < 1_000_000,
               !audio.isEmpty, audio.count <= 65535,
               ordered.allSatisfy({ $0.mediaIDs.count <= 30 && $0.mediaIDs.allSatisfy { audio.indices.contains($0) } }),
-              book.commands.count >= 4, book.commands[0].oid == 1, book.commands[0].type == 30,
-              book.commands[1].oid == 2, book.commands[1].type == 3,
               let prototype = book.commands.first(where: { $0.type == 2 }),
               book.commands.last?.type == 10 else { throw PenError.invalid("BNF 输入码段、播放表或模板系统记录不受支持。") }
+        let writeRange: ClosedRange<UInt32>
+        if legacyV10 {
+            writeRange = BNFTemplateProfile.legacyContentCodes
+            guard writeRange.contains(first.code), writeRange.contains(last.code),
+                  playbackModes.values.allSatisfy({ $0 == 1 }) else {
+                throw PenError.invalid("BNF v10 目标支持 1–99997 的正文码和顺序播放，请核对目标笔的实测码表。")
+            }
+        } else {
+            guard first.code >= 100000 else { throw PenError.invalid("BNF v11 正文码须至少为 100000。") }
+            writeRange = first.code...last.code
+        }
         for bytes in audio {
             guard !bytes.isEmpty, bytes.count <= Int(UInt32.max), MP3Structure.bounds(bytes) != nil else { throw PenError.invalid("BNF 音频必须为完整 MP3。") }
             _ = try MP3Decoder.validate(bytes)
@@ -49,14 +63,20 @@ public enum BNFWriter {
         func append32(_ data: inout Data, _ value: UInt32) {
             for i in 0..<4 { data.append(UInt8(truncatingIfNeeded: value >> (i * 8))) }
         }
-        let start = book.layout.bodyStart, range = start + 512, command = start + 1024
-        let count = Int(last.code - first.code) + 1
-        let playlistBase = aligned(command + (count + 3) * 12)
+        let start = book.layout.bodyStart, range = start + 512
+        let count = writeRange.count
         let byCode = Dictionary(uniqueKeysWithValues: ordered.map { ($0.code, $0.mediaIDs) })
         let prototypeData = try read(prototype.offset, 12)
-        var playlist = Data(), rows = try read(book.layout.commandOrigin, 24)
-        for code in first.code...last.code {
+        let legacyEmpty = try (legacyV10 ? book.commands.first(where: \.isHighFlagged) : nil).map { try read($0.offset, 12) }
+        var playlist = Data()
+        var rows = legacyV10 ? Data() : try read(book.layout.commandOrigin, 24)
+        rows.reserveCapacity((count + 3) * 12)
+        for code in writeRange {
             let ids = byCode[code] ?? []
+            if ids.isEmpty, let legacyEmpty {
+                rows.append(legacyEmpty)
+                continue
+            }
             let reference: UInt32
             if ids.isEmpty { reference = .max }
             else if ids.count == 1 { reference = UInt32(ids[0]) }
@@ -68,25 +88,35 @@ public enum BNFWriter {
             var row = prototypeData
             put32(&row, 2, reference)
             // e09f764: mode 0 cycles one item per tap; 2 shuffles; 3 randomizes.
-            // Mode 1 leaves the ordered list intact. Never inherit GoGo mode 0.
-            put16(&row, 10, 1)
+            // The legacy entry point still writes ordered lists.
+            put16(&row, 10, playbackModes[code] ?? 1)
             rows.append(row)
         }
-        rows.append(try read(book.commands.last!.offset, 12))
-        let table = aligned(playlistBase + max(1, playlist.count))
+        let tailLength = legacyV10 ? 36 : 12
+        rows.append(try read(book.commands.last!.offset + 12 - tailLength, tailLength))
+        let firstSection = start + 1024
+        let afterRows = aligned(firstSection + rows.count)
+        let table = legacyV10 ? firstSection : aligned(afterRows + max(1, playlist.count))
         let audioBase = aligned(table + (audio.count + 2) * 4)
         var offsets: [Int] = [], cursor = audioBase
         for bytes in audio {
             offsets.append(cursor); cursor += aligned(bytes.count)
             guard cursor <= Int(UInt32.max) else { throw PenError.invalid("BNF 文件超过 32 位偏移范围。") }
         }
-        var plain = Data(repeating: 255, count: cursor - start)
+        let playlistBase = legacyV10 ? cursor : afterRows
+        let command = legacyV10 ? aligned(cursor + playlist.count) : firstSection
+        let end = legacyV10 ? aligned(command + rows.count) : cursor
+        guard end <= Int(UInt32.max) else { throw PenError.invalid("BNF 文件超过 32 位偏移范围。") }
+        var plain = Data(repeating: 255, count: end - start)
         func store(_ q: Int, _ data: Data) { plain.replaceSubrange((q-start)..<(q-start+data.count), with: data) }
         var bodyHeader = try read(start, 512); put16(&bodyHeader, 0, 512); store(start, bodyHeader)
         let oldRange = start + Int(try read(start, 2).u16(0))
         var rangeHeader = try read(oldRange, 512)
-        put16(&rangeHeader, 14, 2); put32(&rangeHeader, 16, 1); put32(&rangeHeader, 20, 2)
-        put32(&rangeHeader, 24, first.code); put32(&rangeHeader, 28, last.code); store(range, rangeHeader)
+        if !legacyV10 {
+            put16(&rangeHeader, 14, 2); put32(&rangeHeader, 16, 1); put32(&rangeHeader, 20, 2)
+            put32(&rangeHeader, 24, first.code); put32(&rangeHeader, 28, last.code)
+        }
+        store(range, rangeHeader)
         store(command, rows); store(playlistBase, playlist)
         var tableData = Data(); append32(&tableData, UInt32(audio.count) ^ 0x66666666)
         for offset in offsets { append32(&tableData, UInt32(offset) ^ 0x66666666) }
@@ -94,7 +124,7 @@ public enum BNFWriter {
         for (i, bytes) in audio.enumerated() { store(offsets[i], bytes) }
         var result = template.subdata(in: 0..<start)
         let firstSectors = Set(offsets)
-        for q in stride(from: start, to: cursor, by: 512) {
+        for q in stride(from: start, to: end, by: 512) {
             result.append(try codec.encodePage(plain.subdata(in: (q-start)..<(q-start+512)), absoluteOffset: q, isMediaFirstSector: firstSectors.contains(q)))
         }
         let pointer = try codec.headerBlock(template.subdata(in: 16..<32), decrypt: true)
@@ -109,10 +139,28 @@ public enum BNFWriter {
             put32(&header, at, value &+ key)
         }
         result.replaceSubrange(secondBase..<(secondBase+512), with: try codec.headerBlock(header, decrypt: false))
-        put32(&result, 0xd6, first.code); put32(&result, 0xda, last.code)
+        if !legacyV10 { put32(&result, 0xd6, first.code); put32(&result, 0xda, last.code) }
         let verified = try BNFBook(data: result)
-        let actual = try verified.audioRoutes(allowSystemControls: true)
-        guard actual.count == count, actual.allSatisfy({ $0.mediaIndices == (byCode[$0.oid] ?? []) }),
+        if legacyV10 {
+            try BNFTemplateProfile.validateV10(result, book: verified, codec: codec)
+            let actual = verified.commands.compactMap { row -> BNFBook.AudioRoute? in
+                guard let oid = row.oid, let ids = row.mediaIndices, !ids.isEmpty else { return nil }
+                return .init(oid: oid, mediaIndices: ids)
+            }
+            guard actual.map(\.oid) == ordered.filter({ !$0.mediaIDs.isEmpty }).map(\.code),
+                  actual.allSatisfy({ $0.mediaIndices == byCode[$0.oid] }) else {
+                throw PenError.invalid("BNF v10 写出后点读码和媒体顺序回读不一致。")
+            }
+        } else {
+            let actual = try verified.audioRoutes(allowSystemControls: true)
+            guard actual.count == count, actual.allSatisfy({ $0.mediaIndices == (byCode[$0.oid] ?? []) }) else {
+                throw PenError.invalid("BNF v11 写出后点读码和媒体顺序回读不一致。")
+            }
+        }
+        guard verified.commands.allSatisfy({ row in
+                  guard let oid = row.oid, row.type == 2 else { return true }
+                  return row.trailingWord == (playbackModes[oid] ?? 1)
+              }),
               verified.media.count == audio.count else { throw PenError.invalid("BNF 写出后的码段或播放顺序回读不一致。") }
         for i in audio.indices {
             let bytes = try verified.decodedMediaAllocation(at: i)

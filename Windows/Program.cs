@@ -122,7 +122,21 @@ internal sealed class MainWindow : Form
             Margin = Padding.Empty,
         };
         pickButton.FlatAppearance.BorderSize = 0;
+        var crossBrandButton = new Button
+        {
+            Text = "跨品牌转换…",
+            AutoSize = true,
+            Padding = new Padding(10, 5, 10, 5),
+        };
+        crossBrandButton.Click += (_, _) =>
+        {
+            if (busy)
+                return;
+            using var dialog = new CrossBrandDialog(RunConverterAsync);
+            dialog.ShowDialog(this);
+        };
         actions.Controls.Add(pickButton);
+        actions.Controls.Add(crossBrandButton);
         actions.Controls.Add(showOutputButton);
         actions.Controls.Add(skippedButton);
 

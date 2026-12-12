@@ -39,11 +39,11 @@ public struct BNLGameEntries: Codable, Sendable {
         guard entries.status == "static_candidates", !entries.slots.isEmpty else {
             throw PenError.invalid("未能验证游戏入口。" + entries.issues.joined(separator: " "))
         }
-        let registered = try directory.registration()
-        let routes = try directory.playbackRoutes(registered, directory: directory.pointer(0xa0),
-                                                  media: directory.pointer(4), tracks: directory.pointer(0x20)).ordinary[0]
-        return try BNLBook(data: data, context: .v103, validatedGameRoutes: routes)
-            .extract(sourceFilename: source.lastPathComponent, to: destination)
+        return try directory.ordinaryAudioBook().extract(sourceFilename: source.lastPathComponent, to: destination)
+    }
+
+    static func ordinaryAudioBook(_ data: Data) throws -> BNLBook {
+        try GameDirectory(data).ordinaryAudioBook()
     }
 
     struct ConversionVariant {
@@ -165,6 +165,17 @@ private struct GameDirectory {
     let data: Data
     let keys: (UInt8, UInt8)
     let invalid = PenError.invalid("游戏目录、点读映射或题目记录未通过结构校验。")
+
+    func ordinaryAudioBook() throws -> BNLBook {
+        let audio = try playbackRoutes(registration(), directory: pointer(0xa0),
+                                       media: pointer(4), tracks: pointer(0x20))
+        let routes = audio.ordinary[0].map { point in
+            var result = point
+            result.cyclesAudio = audio.cycling[0].contains(point.code)
+            return result
+        }
+        return try BNLBook(data: data, context: .v103, validatedGameRoutes: routes)
+    }
 
     init(_ data: Data) throws {
         self.data = data

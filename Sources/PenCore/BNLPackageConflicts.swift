@@ -16,7 +16,9 @@ public enum BNLPackageConflicts {
                 guard try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
                     throw PenError.invalid("不是普通文件。")
                 }
-                existing = try bounds(data: Data(contentsOf: file, options: .mappedIfSafe), context: context)
+                let bytes = try Data(contentsOf: file, options: .mappedIfSafe)
+                if PIYOContainer.recognizes(bytes) { continue }
+                existing = try bounds(data: bytes, context: context)
             } catch {
                 if skipUnverifiableSiblings { continue }
                 throw PenError.invalid("无法检查同目录 BNL「\(file.lastPathComponent)」：\(error.localizedDescription)")

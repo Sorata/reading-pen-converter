@@ -407,6 +407,7 @@ struct PenMacApp: App {
 struct ContentView: View {
     @ObservedObject var model: Workspace
     @State private var dropActive = false
+    @State private var crossBrand = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -465,6 +466,7 @@ struct ContentView: View {
                         .foregroundStyle(.secondary)
                     Button("选择点读包或文件夹…", action: model.chooseFiles)
                         .buttonStyle(.borderedProminent).controlSize(.large)
+                    Button("跨品牌转换…") { crossBrand = true }
                 }
             }
             .multilineTextAlignment(.center)
@@ -474,6 +476,7 @@ struct ContentView: View {
                 Divider()
                 HStack {
                     Button("打开其他文件…", action: model.chooseFiles)
+                    Button("跨品牌转换…") { crossBrand = true }
                     if model.items.count > 1 {
                         Menu("切换书籍") {
                             ForEach(model.items) { book in
@@ -505,6 +508,7 @@ struct ContentView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(nsColor: .windowBackgroundColor))
         .tint(.teal)
+        .sheet(isPresented: $crossBrand) { CrossBrandConversionView(source: model.current?.url) }
         .overlay { if dropActive { RoundedRectangle(cornerRadius: 12).stroke(.tint, lineWidth: 3).padding(6).allowsHitTesting(false) } }
         .dropDestination(for: URL.self) { urls, _ in
             guard !model.busy else { return false }

@@ -14,6 +14,13 @@ public enum PackageConflicts {
         public let registrationRanges: [Interval]
         public init(name: String, data: Data) throws {
             let book = try BNFBook(data: data)
+            if try data.u16(0) == 10 {
+                try BNFTemplateProfile.validateV10(data, book: book, codec: BNFCodec(fileHeader: data))
+                // This legacy profile declares neither an OID3 book code nor
+                // public high-code registration ranges.
+                self.init(name: name, oid3BookCode: .max, registrationRanges: [])
+                return
+            }
             if book.ranges.contains(where: { $0.start <= 2 }) {
                 // Exclusion is valid only for the fully audited group/bank selector profile.
                 try BNFTemplateProfile.validate(data)
@@ -62,7 +69,13 @@ public enum PackageConflicts {
             guard normalized(content) == normalized(ranges) else {
                 throw PenError.invalid("BNF 明文注册码段与正文书籍码段不一致。")
             }
-            self.name = name; oid3BookCode = try header.u32(8); registrationRanges = ranges
+            self.init(name: name, oid3BookCode: try header.u32(8), registrationRanges: ranges)
+        }
+
+        private init(name: String, oid3BookCode: UInt32, registrationRanges: [Interval]) {
+            self.name = name
+            self.oid3BookCode = oid3BookCode
+            self.registrationRanges = registrationRanges
         }
     }
     public enum Kind: String, Codable, Sendable { case highCodeRangeOverlap, lowBookCodeDuplicate }

@@ -68,7 +68,58 @@ public enum Inspector {
         var gameEntries: BNLGameEntries?
         var format = "未知格式", status = "尚无可用解析器"
         var limitations = ["文件后缀不能证明设备兼容；尚未进行实机点读验证。"]
-        if data.count > 0x610, String(data: data.prefix(20), encoding: .utf16LittleEndian)?.hasPrefix("OID-READER") == true {
+        let suffix = url.pathExtension.lowercased()
+        if ["dab", "das", "dar", "unb"].contains(suffix) {
+            let info = try XDRPackageInfo.read(data)
+            format = "小达人 \(info.container)"; status = "安装路由头部已识别"
+            if let oid = info.coverOID { details["封面点读码"] = String(oid) }
+            if let book = info.bookCode { details["书码字段"] = String(book) }
+            if let content = info.contentNumber { details["内容贴起始码"] = String(content) }
+            if let kind = info.preferredExtension { details["建议安装格式"] = kind.uppercased() }
+            if !info.candidateSlots.isEmpty { details["候选槽位"] = info.candidateSlots.map(String.init).joined(separator: "、") }
+            do {
+                let package = try ReadingPackageConversion.read(data, suffix: suffix, title: url.lastPathComponent,
+                                                                sourceTemplate: nil)
+                status = "正文点读码及音频已校验"
+                details["音频点"] = String(package.points.count)
+                details["音频数量"] = String(package.audio.count)
+                limitations += package.limitations.map(\.detail)
+            } catch {
+                limitations.append("正文导入未通过：\(error.localizedDescription)")
+            }
+        } else if suffix == "bxl" || PIYOContainer.recognizes(data) {
+            let piyo = try PIYOContainer.inspect(data)
+            format = "小猴 \(piyo.format.fileExtension.uppercased())"; status = "模式字及头部参数已识别"
+            details["版本"] = piyo.version
+            details["头部参数"] = String(piyo.parameter)
+            let package = try ReadingPackageConversion.read(data, suffix: suffix == "bxl" ? "bxl" : "bnl",
+                                                            title: url.lastPathComponent, sourceTemplate: nil)
+            if package.points.isEmpty {
+                limitations += package.importNotes ?? []
+                limitations.append("仍可保留原生正文并转换小猴 BNL/BXL 模式。")
+            } else {
+                status = "正文点读码及音频已校验"
+                details["音频点"] = String(package.points.count)
+                details["音频数量"] = String(package.audio.count)
+                limitations += package.limitations.map(\.detail)
+            }
+        } else if suffix == "gmv" {
+            let gmv = try PortableGMV(data)
+            format = "宝宝巴士 GMV"; status = "点位表已读取"
+            details["寻址模式"] = String(gmv.mode)
+            details["书号"] = String(gmv.bookID)
+            details["版本"] = String(gmv.revision)
+            details["普通音频点"] = String(gmv.actions.count)
+            details["其他动作"] = String(gmv.limitations.count)
+        } else if suffix == "penpkg" {
+            let package = try JSONDecoder().decode(ReadingPackage.self, from: data)
+            try package.validate()
+            format = "点读中间包"; status = "中间模型已校验"
+            details["书名"] = package.title
+            details["普通音频点"] = String(package.points.count)
+            details["音频数量"] = String(package.audio.count)
+            limitations += package.limitations.map(\.detail)
+        } else if data.count > 0x610, String(data: data.prefix(20), encoding: .utf16LittleEndian)?.hasPrefix("OID-READER") == true {
             format = "CHOMP / ZC3306B 固件"; status = "已识别封装"
             details["构建标识"] = data.utf16String(at: 0x600, maximumBytes: 0x60)
             details["设备标识"] = String(data: data.prefix(0xa0), encoding: .utf16LittleEndian).map { String($0.unicodeScalars.filter { $0.value >= 0x20 && $0.value < 0x7f }) }
@@ -147,10 +198,21 @@ public enum Inspector {
                     details["书籍时间字段"] = book.bookTime
                     limitations.append("仅支持开放 V1、每个码一段主音频的已恢复布局；未验证 A8S 实机兼容。BNF 载荷仍未解码。")
                 } catch {
-                    status = "未通过受限开放 NOD 解析器"
-                    details["解析结果"] = error.localizedDescription
-                    limitations.append("不支持的 NOD 变体与损坏文件均不会被当作已验证格式。")
+                    if let book = try? PortableNOD.read(data, title: url.lastPathComponent), (try? book.validate()) != nil {
+                        format = "小蝌蚪 T6 NOD V1"; status = "普通音频点已读取"
+                        details["正文音频点"] = String(book.points.count)
+                        limitations += book.limitations.map(\.detail)
+                    } else {
+                        status = "未通过受限开放 NOD 解析器"
+                        details["解析结果"] = error.localizedDescription
+                        limitations.append("不支持的 NOD 变体与损坏文件均不会被当作已验证格式。")
+                    }
                 }
+            } else if data.prefix(3).elementsEqual("NOB".utf8),
+                      let book = try? PortableNOB.read(data, title: url.lastPathComponent), (try? book.validate()) != nil {
+                format = "小蝌蚪 NOB V3"; status = "普通音频点已读取"
+                details["正文音频点"] = String(book.points.count)
+                limitations += book.limitations.map(\.detail)
             } else {
                 limitations.append("此变体尚无经过样本验证的读写实现。")
             }

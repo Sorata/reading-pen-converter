@@ -99,4 +99,40 @@ final class BNFWriterTests: XCTestCase {
         }
         if !result.report.omittedEventFieldOffsets.isEmpty { XCTAssertThrowsError(try BNLToBNFConverter.convert(source, template: template)) }
     }
+
+    func testNativeV10ToV11AndBackViaPortablePackage() throws {
+        let legacy = "research/bnf-program-search-artifacts/mis-61759.bnf"
+        let modern = "samples/tadpole/GoGo默认卡-儿歌_364_581.bnf"
+        let originalData = try fixture(legacy)
+        _ = try fixture(modern)
+        let original = try ReadingPackage.readBNF(originalData, title: "BNF v10")
+        XCTAssertEqual(original.sourceFormat, .bnf10)
+        XCTAssertEqual(original.points.count, 14)
+        XCTAssertEqual(original.audio.count, 27)
+        XCTAssertTrue(original.limitations.isEmpty)
+
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let intermediate = folder.appendingPathComponent("from-v10.penpkg")
+        let output = folder.appendingPathComponent("as-v11.bnf")
+        let restored = folder.appendingPathComponent("as-v10.bnf")
+        let converter = ReadingPackageConversion.self
+
+        var options = converter.Options()
+        options.sourceFormat = .bnf10
+        _ = try converter.convert(root.appendingPathComponent(legacy), to: intermediate, as: .penpkg, options: options)
+        options.sourceFormat = .penpkg
+        options.template = root.appendingPathComponent(modern)
+        options.oidMap = Dictionary(uniqueKeysWithValues: original.points.map { ($0.oid, $0.oid + 100_000) })
+        _ = try converter.convert(intermediate, to: output, as: .bnf, options: options)
+        try original.remapping(options.oidMap).verifyAudio(in: converter.read(output, as: .bnf))
+
+        options.sourceFormat = .bnf
+        options.template = root.appendingPathComponent(legacy)
+        options.oidMap = Dictionary(uniqueKeysWithValues: options.oidMap.map { ($0.value, $0.key) })
+        _ = try converter.convert(output, to: restored, as: .bnf10, options: options)
+        try original.verifyAudio(in: converter.read(restored, as: .bnf10))
+        XCTAssertThrowsError(try converter.read(restored, as: .bnf))
+    }
 }

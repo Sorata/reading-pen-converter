@@ -4,12 +4,89 @@ import PenCore
 import CRT
 #endif
 
+private func portableOptions(_ arguments: ArraySlice<String>) throws -> ReadingPackageConversion.Options {
+    var options = ReadingPackageConversion.Options()
+    var remaining = arguments
+    var supplied = Set<String>()
+    while let flag = remaining.popFirst() {
+        guard supplied.insert(flag).inserted else { throw PenError.invalid("选项重复：\(flag)。") }
+        if flag == "--allow-lossy" {
+            options.allowLossy = true
+            continue
+        }
+        guard let value = remaining.popFirst(), !value.hasPrefix("--") else {
+            throw PenError.invalid("选项 \(flag) 缺少参数。")
+        }
+        switch flag {
+        case "--template": options.template = URL(fileURLWithPath: value)
+        case "--source-template": options.sourceTemplate = URL(fileURLWithPath: value)
+        case "--source-format":
+            guard let format = ReadingPackage.Format(rawValue: value) else {
+                throw PenError.invalid("未知源格式。请运行 penconvert formats。")
+            }
+            options.sourceFormat = format
+        case "--oid-map":
+            options.oidMap = try ReadingPackageConversion.readOIDMap(URL(fileURLWithPath: value))
+        case "--cover", "--book-id", "--revision":
+            guard let number = UInt32(value), String(number) == value else {
+                throw PenError.invalid("选项 \(flag) 需要十进制无符号 32 位整数。")
+            }
+            if flag == "--cover" { options.coverOID = number }
+            else if flag == "--book-id" { options.bookID = number }
+            else { options.revision = number }
+        default: throw PenError.invalid("未知选项：\(flag)。")
+        }
+    }
+    return options
+}
+
+private struct PortableManifest: Decodable {
+    struct Point: Decodable {
+        let oid: UInt32
+        let files: [String]
+        let playback: ReadingPackage.Playback?
+    }
+    let title: String
+    let bookID: UInt32?
+    let revision: UInt32?
+    let coverOIDs: [UInt32]?
+    let points: [Point]
+
+    func package(relativeTo folder: URL) throws -> ReadingPackage {
+        var audio: [Data] = [], byPath: [URL: Int] = [:]
+        let resolved = try points.map { point in
+            let tracks = try point.files.map { path in
+                let url = URL(fileURLWithPath: path, relativeTo: folder).standardizedFileURL
+                if let known = byPath[url] { return known }
+                let bytes = try Data(contentsOf: url, options: .mappedIfSafe)
+                let index = audio.count
+                audio.append(bytes)
+                byPath[url] = index
+                return index
+            }
+            return ReadingPackage.Point(oid: point.oid, tracks: tracks, playback: point.playback ?? .ordered)
+        }
+        let package = ReadingPackage(title: title, bookID: bookID, revision: revision,
+                                     coverOIDs: coverOIDs ?? [], points: resolved, audio: audio)
+        try package.validate()
+        return package
+    }
+}
+
 func run() throws {
     var args = Array(CommandLine.arguments.dropFirst())
+    if args == ["formats"] {
+        print(ReadingPackage.Format.outputFormats.map(\.rawValue).joined(separator: "\n"))
+        return
+    }
     guard args.count >= 2 else {
         print("用法：penconvert inspect <文件>\n      penconvert scan <目录>\n      penconvert audit-bnf <目录>\n      penconvert extract-firmware <固件> <新目录>\n      penconvert convert-bnf-to-bnl <BNF> <The-Journey原始BNL模板> <新BNL> --audio-only\n      penconvert convert-bnl-to-bnf <BNL> <已验证v11单组BNF模板> <新BNF> --audio-only\n      penconvert extract-bnf <BNF文件> <新目录>\n      penconvert extract-bnl <BNL文件> <新目录>\n      penconvert rebuild-bnl <模板BNL> <解码目录> <新BNL文件>\n      penconvert convert-bnl-to-nod <BNL> <封面点读码十进制> <本地bookID十进制> <新NOD>")
         print("      penconvert convert-kind <BNF或BNL>\n      penconvert convert-bnl-to-a8s <BNL> <输出文件夹>")
         print("      penconvert convert-folder <模板目录> <文件夹> [其他文件夹或点读包…]")
+        print("      penconvert formats")
+        print("      penconvert convert-as <源包> <目标格式> <输出> [--source-format 格式] [--template 文件] [--source-template 文件] [--cover 码] [--book-id 书号] [--revision 版本] [--oid-map JSON] [--allow-lossy]")
+        print("      penconvert make-package <自制书清单.json> <输出.penpkg>")
+        print("      penconvert inspect-package <源包> [--source-format 格式] [--source-template GMV]")
         print("inspect、scan、rebuild-bnl、convert-bnl-to-nod、convert-folder 输出 JSON；extract 输出结果摘要。不修改输入文件。")
         exit(1)
     }
@@ -31,7 +108,37 @@ func run() throws {
         context = .v103
     }
     let url = URL(fileURLWithPath: args[1])
-    if args[0] == "inspect" {
+    if args[0] == "convert-as", args.count >= 4 {
+        guard let target = ReadingPackage.Format(rawValue: args[2]) else {
+            throw PenError.invalid("未知目标格式。请运行 penconvert formats。")
+        }
+        let options = try portableOptions(args.dropFirst(4))
+        let receipt = try ReadingPackageConversion.convert(url, to: URL(fileURLWithPath: args[3]), as: target, options: options)
+        print(String(decoding: try ReadingPackageConversion.encode(receipt), as: UTF8.self))
+    } else if args[0] == "make-package", args.count == 3 {
+        let manifest = try JSONDecoder().decode(PortableManifest.self, from: Data(contentsOf: url))
+        let package = try manifest.package(relativeTo: url.deletingLastPathComponent())
+        let output = URL(fileURLWithPath: args[2])
+        guard output.pathExtension.lowercased() == "penpkg" else { throw PenError.invalid("输出文件扩展名应为 .penpkg。") }
+        try ReadingPackageConversion.encode(package).write(to: output, options: .withoutOverwriting)
+    } else if args[0] == "inspect-package" {
+        struct PackageSummary: Encodable {
+            let title: String
+            let format: ReadingPackage.Format?
+            let bookID: UInt32?
+            let covers: [UInt32]
+            let points: [ReadingPackage.Point]
+            let trackCount: Int
+            let limitations: [ReadingPackage.Limitation]
+            let importNotes: [String]?
+        }
+        let options = try portableOptions(args.dropFirst(2))
+        let book = try ReadingPackageConversion.read(url, sourceTemplate: options.sourceTemplate, as: options.sourceFormat)
+        let summary = PackageSummary(title: book.title, format: book.sourceFormat, bookID: book.bookID, covers: book.coverOIDs,
+                                     points: book.points, trackCount: book.audio.count, limitations: book.limitations,
+                                     importNotes: book.importNotes)
+        print(String(decoding: try ReadingPackageConversion.encode(summary), as: UTF8.self))
+    } else if args[0] == "inspect" {
         print(String(decoding: try Inspector.inspect(url).json(), as: UTF8.self))
     } else if args[0] == "extract-firmware", args.count == 3 {
         let result = try FirmwareAudio.extract(url, to: URL(fileURLWithPath: args[2]))

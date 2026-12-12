@@ -61,11 +61,31 @@ public enum BNLToBNFConverter {
         }
         let tracks = source.media.sorted { $0.id < $1.id }
         let ids = Dictionary(uniqueKeysWithValues: tracks.enumerated().map { ($0.element.id, $0.offset) })
-        var audio = [Data](repeating: Data(), count: tracks.count)
+        let decoded = try decodeAudio(source)
+        let audio = tracks.map { decoded.audio[$0.id]! }
+        let points = source.routes.map { route in
+            BNLWritePoint(code: route.code, mediaIDs: route.mediaIDs.map { ids[$0]! })
+        }
+        let result = try BNFWriter.write(template: template, points: points, audio: audio)
+        let games = BNLGameEntries.inspect(source.data)
+        return .init(data: result, report: .init(audioRepairs: decoded.repairs,
+            sourceGameEntries: games.status == "no_game_directory" ? nil : games,
+            sourceSHA256: source.sourceSHA256, outputSHA256: result.sha256,
+            templateSHA256: template.sha256, mediaCount: tracks.count,
+            mappedRouteCount: source.routes.filter { $0.index != nil }.count,
+            emptySlotCount: source.routes.filter { $0.index == nil }.count,
+            omittedEventFieldOffsets: opaqueEvents.map(\.fieldOffset), omittedEvents: opaqueEvents,
+            limitations: BNFWriter.limitations + (decoded.strippedHeaders.isEmpty ? [] : ["已从媒体 \(decoded.strippedHeaders) 移除异常标记的元数据头；保留并校验完整的 MP3 帧。"]) + (opaqueEvents.isEmpty ? [] : ["仅转换音频点读映射；原 BNL 的事件及其他非音频行为未移植，省略字段偏移见报告。"])))
+    }
+
+    static func decodeAudio(_ source: BNLBook, required: Set<Int>? = nil) throws -> (
+        audio: [Int: Data], repairs: [BNLToBNFReport.AudioRepair], strippedHeaders: [Int]
+    ) {
+        var audio: [Int: Data] = [:]
         var donors: [SameBookMP3Repair.Donor] = []
-        var damaged: [(index: Int, allocation: Data)] = []
+        var damaged: [(id: Int, allocation: Data)] = []
         var strippedHeaders: [Int] = []
-        for (index, track) in tracks.enumerated() {
+        for track in source.media.sorted(by: { $0.id < $1.id }) {
             var allocation = try source.allocatedAudio(track)
             if allocation.starts(with: [0x6d, 0x8f, 0x38, 0xfe, 0, 0]),
                allocation.count >= 14, allocation[10..<14].elementsEqual("TSSE".utf8),
@@ -82,33 +102,20 @@ public enum BNLToBNFConverter {
             if let bounds = MP3Structure.bounds(allocation) {
                 let bytes = Data(allocation.prefix(bounds.contentEnd))
                 if (try? MP3Decoder.validate(bytes)) != nil {
-                    audio[index] = bytes
+                    if required?.contains(track.id) != false { audio[track.id] = bytes }
                     donors.append(.init(id: track.id, data: bytes, bounds: bounds))
                     continue
                 }
             }
-            damaged.append((index, allocation))
+            if required?.contains(track.id) != false { damaged.append((track.id, allocation)) }
         }
         var repairs: [BNLToBNFReport.AudioRepair] = []
-        for (index, allocation) in damaged {
-            let id = tracks[index].id
+        for (id, allocation) in damaged {
             let codes = source.routes.filter { $0.mediaIDs.contains(id) }.map(\.code).sorted()
             let result = try SameBookMP3Repair.recover(allocation, mediaID: id, codes: codes, donors: donors)
-            audio[index] = result.audio
+            audio[id] = result.audio
             repairs.append(result.report)
         }
-        let points = source.routes.map { route in
-            BNLWritePoint(code: route.code, mediaIDs: route.mediaIDs.map { ids[$0]! })
-        }
-        let result = try BNFWriter.write(template: template, points: points, audio: audio)
-        let games = BNLGameEntries.inspect(source.data)
-        return .init(data: result, report: .init(audioRepairs: repairs,
-            sourceGameEntries: games.status == "no_game_directory" ? nil : games,
-            sourceSHA256: source.sourceSHA256, outputSHA256: result.sha256,
-            templateSHA256: template.sha256, mediaCount: tracks.count,
-            mappedRouteCount: source.routes.filter { $0.index != nil }.count,
-            emptySlotCount: source.routes.filter { $0.index == nil }.count,
-            omittedEventFieldOffsets: opaqueEvents.map(\.fieldOffset), omittedEvents: opaqueEvents,
-            limitations: BNFWriter.limitations + (strippedHeaders.isEmpty ? [] : ["已从媒体 \(strippedHeaders) 移除异常标记的元数据头；保留并校验完整的 MP3 帧。"]) + (opaqueEvents.isEmpty ? [] : ["仅转换音频点读映射；原 BNL 的事件及其他非音频行为未移植，省略字段偏移见报告。"])))
+        return (audio, repairs, strippedHeaders)
     }
 }

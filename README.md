@@ -1,11 +1,12 @@
 # 点读包转换
 
-在 macOS 和 Windows 上离线互转 **🐛 BNL** 和 **小时候的🐸 BNF** 点读包。两版都能把支持的识字、拼音听写和游戏 BNL 转成 **A8S NOB**，保留普通点读及可识别的原书游戏入口。
+在 macOS 和 Windows 上离线转换点读包。原有批量入口支持 **🐛 BNL**、**小时候的🐸 BNF** 和 **A8S NOB** 游戏制包，「跨品牌转换」入口使用统一点读中间包连接其他品牌。
 
 | 用途 | macOS | Windows |
 | --- | --- | --- |
 | BNF v11 ↔ BNL 模式 2 音频转换 | 支持文件夹批量转换 | 支持文件夹批量转换 |
 | BNL 识字、拼音听写与游戏 → A8S NOB | 内置制包 | 内置制包 |
+| 跨品牌普通音频点读 | 跨品牌转换面板 | 跨品牌转换面板 |
 
 ## macOS 快速开始
 
@@ -42,6 +43,64 @@ App 从源包读取数值点读码、播放列表和 MP3 音频，按原数值�
 | --- | --- | --- |
 | 《GoGo 默认卡－儿歌》 | BNF → BNL | 原有的 1 个有效音频码保持一致 |
 | 《Who Did That》 | BNL → BNF | 原有的 99 个有效音频码逐个一致 |
+
+## 跨品牌转换
+
+从主窗口点「跨品牌转换…」，分别选择「源格式」和「目标格式」，再选择文件。源格式默认自动识别，也可明确指定，例如区分两种 BNL 或两个 BNF 版本。程序使用统一点读中间包在内存中完成一次转换。目标选 `.penpkg` 可以保存中间结果，稍后用另一套码表或目标格式重新导出。中间包记录数值点读码、封面码、MP3、播放顺序、书号和源格式限制。
+
+| 格式 | 可导入的内容 | 写出条件 |
+| --- | --- | --- |
+| 毛毛虫 BNL | v103 模式 2 的普通音频点及播放列表 | 兼容的 BNL 模板 |
+| BNF v10 | 已验证低位码布局的普通音频点及播放列表 | 原生 v10 低位码模板，1–99997 正文码，顺序播放 |
+| BNF v11 | 普通音频点，含顺序、轮换和已识别的随机模式 | 已验证的 v11 单组模板，点读码至少为 100000 |
+| 小蝌蚪 A8S NOB | V3 普通音频点及封面，含常见顺序和轮换 | 已知的开书点读码，安装时保留同码的数字文件名 |
+| 小蝌蚪 T6 NOD | V1 普通内容点，每码最多四段主音轨 | 同机型原生普通点读 NOD 模板，可用书号 |
+| 开放 NOD | 实验性 V1 开书模式，每码一段音频 | 已知封面点读码和本地书号 |
+| 宝宝巴士 GMV | 可校验音频的模式 0 和 1 普通点读 | 同机型原生 GMV 模板、可用书号；读入时也可指定源模板 |
+| 小猴皮皮 BNL / BXL | 已验证的 Ver03 连续正文码、单段 MP3，另保留完整原包 | 原包可切换 BNL / BXL 模式。重建正文使用已验证的 Ver03 模板、连续码及每码一段 MP3 |
+| 小达人 DAB v2 / v3 | 正文索引、MP3、已确认的封面码及 v3 双音轨轮换 | 需要已知的封面码及 1–56000 的正文码。v2 每码单段，v3 每码两槽轮换 |
+| 小达人 DAR / DAS / UNB | 已识别版本的正文和原包 | 从原样中间包恢复同格式原始字节 |
+
+转换默认拦截已识别的行为损失。确认可以接受时，勾选「允许降级」或使用 `--allow-lossy`。封面改为普通点、轮换改为顺序及超出音频槽后的无重编码拼接都会写入 `.conversion.json`。要在 A8S 保留已支持的 BNL 游戏和听写，请使用原有游戏制包入口。
+
+异品牌笔可能把同一纸面读成不同的编号。已经实测两个编号时，可导入 `{"原码": 目标码}` 格式的 JSON，例如 `{"40000001": 53000001}`。码表里的数值要用十进制。文件回读覆盖点位与音频，纸面识别和设备登记需要实体笔确认。
+
+小猴原包导入时，已解出的正文可导往其他品牌。中间包仍保留原生正文，音频和码位未改时可以无损写回 BNL/BXL。修改过的中间包会走模板制包并回读核对码和音频。没有独立封面字段的小猴布局会把指定封面码保留为普通音频点，需要显式允许降级。
+
+小达人已确认的引导音频、无码封面及部分 UNB 附加音轨也可保存在中间包。跨品牌导出使用已匹配点读码的音轨。智能 DAB v2/v3 是供麦芽客户端安装的制包文件。v3 会在原本只有一段音频的点位上为两槽写入同一段。小猴样本的点读码超过小达人的范围，导出 DAB 时需提供小达人实际读到的码。安装版恢复沿用原包的设备和槽位信息。[小达人安装格式参考](https://github.com/kings0527/talking-pen-toolkit)
+
+```sh
+swift run penconvert formats
+swift run penconvert inspect-package "源书.nob"
+swift run penconvert convert-as "旧版.bnf" penpkg "中间书.penpkg" --source-format bnf-v10
+swift run penconvert convert-as "中间书.penpkg" bnf "新版.bnf" \
+  --template "v11原生模板.bnf" --oid-map "目标笔实测码表.json"
+swift run penconvert convert-as "源书.nob" penpkg "中间书.penpkg"
+swift run penconvert convert-as "中间书.penpkg" t6nod "目标书.nod" \
+  --template "T6原生模板.nod" --book-id 201 --oid-map "实测码表.json" --allow-lossy
+swift run penconvert convert-as "小猴原包.bnl" bxl "小猴目标.bxl"
+swift run penconvert convert-as "小猴原包.bxl" penpkg "小猴正文.penpkg"
+swift run penconvert convert-as "中间书.penpkg" bxl "小猴新包.bxl" --template "Ver03原包.bxl"
+swift run penconvert convert-as "小达人原包.dab" penpkg "小达人正文.penpkg"
+swift run penconvert convert-as "中间书.penpkg" dab "智能教材.dab" \
+  --oid-map "小达人实测码表.json" --cover 51001
+swift run penconvert convert-as "双音轨.penpkg" dab-v3 "双音轨教材.dab" --cover 51001
+```
+
+自制点读书可以通过 `penconvert make-package 清单.json 自制书.penpkg` 从已有 MP3 制作中间包。下例中的 MP3 路径相对于清单文件所在目录。
+
+```json
+{
+  "title": "我的第一本点读书",
+  "coverOIDs": [40000001],
+  "points": [
+    {"oid": 40000001, "files": ["封面.mp3"]},
+    {"oid": 40000002, "files": ["第一句.mp3", "第二句.mp3"], "playback": "ordered"}
+  ]
+}
+```
+
+格式参考包括 [PIYO-PEN-General](https://github.com/Shermanxwz/PIYO-PEN-General)、[OpenPen GMV](https://github.com/604640310fsx-pixel/babybus-g4-pen-reverse)、[xkd-nod-tools](https://github.com/mawag/xkd-nod-tools)、[reading-pen-maker](https://github.com/jadechoulu/reading-pen-maker)、[talking-pen-toolkit](https://github.com/kings0527/talking-pen-toolkit) 和 [xiaodaren-mac](https://github.com/54philos/xiaodaren-mac)。
 
 ## A8S 听写和游戏
 

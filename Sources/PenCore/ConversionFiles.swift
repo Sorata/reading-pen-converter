@@ -4,13 +4,13 @@ public enum ConversionFiles {
     /// Saves a newly generated package and its scope/validation receipt together.
     /// Existing files are never replaced.
     public static func save<T: Encodable>(_ data: Data, report: T, to destination: URL, bnlContext: BNLContext? = nil,
-                                          skipUnverifiableSiblings: Bool = false) throws {
+                                          skipUnverifiableSiblings: Bool = false, checkRegistrations: Bool = true) throws {
         let receipt = destination.appendingPathExtension("conversion.json")
         let fm = FileManager.default
         guard !fm.fileExists(atPath: destination.path), !fm.fileExists(atPath: receipt.path) else {
             throw PenError.invalid("输出包或转换报告已存在，请选择新的文件名。")
         }
-        if destination.pathExtension.lowercased() == "bnf" {
+        if checkRegistrations && destination.pathExtension.lowercased() == "bnf" {
             let candidate = try PackageConflicts.Package(name: destination.lastPathComponent, data: data)
             let siblings = try fm.contentsOfDirectory(at: destination.deletingLastPathComponent(), includingPropertiesForKeys: [.isRegularFileKey])
                 .filter { $0.pathExtension.lowercased() == "bnf" }.sorted { $0.path < $1.path }
@@ -30,7 +30,7 @@ public enum ConversionFiles {
                 }
             }
         }
-        if destination.pathExtension.lowercased() == "bnl" {
+        if checkRegistrations && destination.pathExtension.lowercased() == "bnl" {
             guard let context = bnlContext else { throw PenError.invalid("保存 BNL 需要固件解码参数，以检查同目录码段冲突。") }
             try BNLPackageConflicts.validateCandidate(data: data, context: context, directory: destination.deletingLastPathComponent(),
                                                       skipUnverifiableSiblings: skipUnverifiableSiblings)

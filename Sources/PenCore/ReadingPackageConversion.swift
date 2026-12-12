@@ -1,0 +1,350 @@
+import Foundation
+
+public enum ReadingPackageConversion {
+    public typealias Format = ReadingPackage.Format
+
+    public struct Options: Sendable {
+        public var sourceFormat: Format?
+        public var template: URL?
+        public var sourceTemplate: URL?
+        public var coverOID: UInt32?
+        public var bookID: UInt32?
+        public var revision: UInt32?
+        public var oidMap: [UInt32: UInt32] = [:]
+        public var allowLossy = false
+        public init() {}
+    }
+
+    public struct Report: Codable, Sendable {
+        public let sourceFormat: Format?
+        public let targetFormat: Format
+        public let sourceSHA256: String
+        public let outputSHA256: String
+        public let pointCount: Int
+        public let trackCount: Int
+        public let coverOIDs: [UInt32]
+        public let sourceLimitations: [ReadingPackage.Limitation]
+        public let changes: [String]
+        public let notes: [String]
+    }
+
+    public static func read(_ source: URL, sourceTemplate: URL? = nil, as format: Format? = nil) throws -> ReadingPackage {
+        try read(Data(contentsOf: source, options: .mappedIfSafe), suffix: source.pathExtension.lowercased(),
+                 title: source.deletingPathExtension().lastPathComponent, sourceTemplate: sourceTemplate, as: format)
+    }
+
+    public static func readOIDMap(_ source: URL) throws -> [UInt32: UInt32] {
+        let raw = try JSONDecoder().decode([String: UInt32].self, from: Data(contentsOf: source))
+        var result: [UInt32: UInt32] = [:]
+        for (key, target) in raw {
+            guard let oid = UInt32(key), String(oid) == key, oid > 0, target > 0 else {
+                throw PenError.invalid("码表需要十进制正整数，例如 {\"1234\": 5678}。")
+            }
+            result[oid] = target
+        }
+        return result
+    }
+
+    static func read(_ data: Data, suffix: String, title: String, sourceTemplate: URL?,
+                     as format: Format? = nil) throws -> ReadingPackage {
+        let suffix = format?.fileExtension ?? suffix
+        let result: ReadingPackage
+        switch (suffix, PIYOContainer.recognizes(data)) {
+        case ("penpkg", _):
+            result = try JSONDecoder().decode(ReadingPackage.self, from: data)
+        case ("bxl", _), ("bnl", true):
+            let pi = try PIYOContainer.inspect(data)
+            do {
+                var decoded = try PIYOBook.read(data, title: title)
+                decoded.piyoContainer = data
+                result = decoded
+            } catch {
+                result = .init(title: title, sourceFormat: pi.format, points: [], audio: [],
+                               importNotes: ["小猴正文音频导入未通过：\(error.localizedDescription)"],
+                               piyoContainer: data)
+            }
+        case ("bnl", false):
+            result = try .readBNL(data, title: title)
+        case ("bnf", _):
+            result = try .readBNF(data, title: title)
+        case ("nob", _):
+            result = try PortableNOB.read(data, title: title)
+        case ("nod", _):
+            result = try PortableNOD.read(data, title: title)
+        case ("gmv", _):
+            let gmv = try PortableGMV(data)
+            let reference = try sourceTemplate.map { try PortableGMV(Data(contentsOf: $0, options: .mappedIfSafe)) }
+            let mask = try reference?.mask() ?? gmv.mask()
+            result = try gmv.read(title: title, mask: mask)
+        case ("dab", _), ("dar", _), ("das", _), ("unb", _):
+            let xdr = Format(rawValue: suffix) ?? .dab
+            var decoded = try PortableXDR.read(data, title: title, sourceFormat: xdr)
+            if decoded.sourceFormat?.restoresXDRSource == true { decoded.xdrContainer = data }
+            result = decoded
+        default:
+            throw PenError.invalid("没有可将 .\(suffix) 导入中间包的音频适配器。")
+        }
+        if let format, format != .penpkg, result.sourceFormat != format {
+            throw PenError.invalid("源文件与指定的 \(format.rawValue) 格式不匹配（识别为 \(result.sourceFormat?.rawValue ?? "未知格式")）。")
+        }
+        // PIYOBook validates decoded MP3 streams during import.
+        if suffix == "penpkg" || result.piyoContainer == nil { try result.validate() }
+        return result
+    }
+
+    @discardableResult
+    public static func convert(_ source: URL, to destination: URL, as target: Format,
+                               options: Options = Options()) throws -> Report {
+        guard destination.pathExtension.lowercased() == target.fileExtension else {
+            throw PenError.invalid("目标文件扩展名应为 .\(target.fileExtension)。")
+        }
+        if options.bookID != nil || options.revision != nil {
+            switch target {
+            case .piyoBNL, .bxl:
+                throw PenError.invalid("小猴制包沿用原包或模板的书籍身份，暂不支持指定书号或修订号。")
+            case .dab, .dab3:
+                throw PenError.invalid("智能 DAB 的书籍身份由安装流程管理，请在安装时设置。")
+            default:
+                break
+            }
+        }
+        let data = try Data(contentsOf: source, options: .mappedIfSafe)
+        let original = try read(data, suffix: source.pathExtension.lowercased(), title: source.deletingPathExtension().lastPathComponent,
+                                sourceTemplate: options.sourceTemplate, as: options.sourceFormat)
+        var book = try original.remapping(options.oidMap)
+        if let cover = options.coverOID {
+            guard book.points.contains(where: { $0.oid == cover }) else {
+                throw PenError.invalid("指定封面码必须存在于转换后的点读码中。")
+            }
+            book.coverOIDs = [cover]
+        }
+        if let id = options.bookID { book.bookID = id }
+        if let revision = options.revision { book.revision = revision }
+        var changes: [String] = []
+        if !options.oidMap.isEmpty { changes.append("已按实测码表重映射 \(options.oidMap.count) 个点读码。") }
+        if options.coverOID != nil { changes.append("已按选项指定封面点读码。") }
+        var notes = ["包内数值点读码和回读验证不能代替目标笔对纸面点阵、选书和播放的实测。"]
+        notes += original.importNotes ?? []
+        let output: Data
+        if target == .penpkg {
+            output = try encode(book)
+            guard try JSONDecoder().decode(ReadingPackage.self, from: output) == book else {
+                throw PenError.invalid("中间包回读不一致。")
+            }
+        } else if target == .piyoBNL || target == .bxl, let native = book.piyoContainer,
+                  options.template == nil, canReusePIYO(native, book: book) {
+            output = try PIYOContainer.write(native, as: target)
+            notes.append("沿用原始小猴正文并转换头部模式字。")
+        } else if target.restoresXDRSource {
+            guard book.sourceFormat == target, let native = book.xdrContainer, options.template == nil else {
+                throw PenError.invalid("此目标用于从中间包恢复原版 .\(target.fileExtension)；新教材请导出智能 DAB，再使用麦芽客户端安装。")
+            }
+            var originalXDR = try PortableXDR.read(native, title: book.title, sourceFormat: target)
+            originalXDR.xdrContainer = native
+            guard originalXDR == book else {
+                throw PenError.invalid("中间包的正文或属性已更改，无法无损恢复原版 .\(target.fileExtension)。")
+            }
+            output = native
+            notes.append("恢复原始小达人包的全部字节，沿用原安装身份和槽位。")
+        } else {
+            guard !book.points.isEmpty else {
+                throw PenError.invalid("源包没有通过校验的正文音频点。\(original.importNotes?.first ?? "")")
+            }
+            if !book.limitations.isEmpty {
+                guard options.allowLossy else {
+                    throw PenError.invalid("源包含 \(book.limitations.count) 项未移植的行为：\(book.limitations[0].detail) 可先导出中间包检查，或明确允许只转换已解析的音频。")
+                }
+                changes.append("输出省略 \(book.limitations.count) 项未移植的源行为。")
+            }
+            output = try writeAudio(&book, as: target, options: options, changes: &changes, notes: &notes)
+        }
+        let report = Report(sourceFormat: original.sourceFormat, targetFormat: target, sourceSHA256: data.sha256,
+                            outputSHA256: output.sha256, pointCount: book.points.count,
+                            trackCount: target == .penpkg || target.restoresXDRSource ? book.audio.count : Set(book.points.flatMap(\.tracks)).count,
+                            coverOIDs: book.coverOIDs,
+                            sourceLimitations: original.limitations, changes: changes, notes: notes)
+        try ConversionFiles.save(output, report: report, to: destination, bnlContext: target == .bnl ? .v103 : nil,
+                                 checkRegistrations: target != .piyoBNL)
+        return report
+    }
+
+    private static func canReusePIYO(_ data: Data, book: ReadingPackage) -> Bool {
+        if book.points.isEmpty { return book.bookID == nil && book.revision == nil }
+        guard let native = try? PIYOBook.read(data, title: book.title),
+              native.coverOIDs == book.coverOIDs, native.bookID == book.bookID,
+              native.revision == book.revision else { return false }
+        return (try? book.verifyAudio(in: native)) != nil
+    }
+
+    private static func writeAudio(_ book: inout ReadingPackage, as target: Format, options: Options,
+                                   changes: inout [String], notes: inout [String]) throws -> Data {
+        func template() throws -> Data {
+            guard let url = options.template else { throw PenError.invalid("目标 \(target.rawValue) 需要已验证的本机模板文件。") }
+            return try Data(contentsOf: url, options: .mappedIfSafe)
+        }
+        func acceptLoss(_ detail: String) throws {
+            guard options.allowLossy else { throw PenError.invalid(detail + " 若确认接受，请启用允许降级。") }
+            changes.append(detail)
+        }
+        let unsupported = book.points.filter { point in
+            guard point.tracks.count > 1, point.playback != .ordered else { return false }
+            let preservesCycle = (target == .nob || target == .dab3) && point.playback == .cycle && !book.coverOIDs.contains(point.oid)
+            return target != .bnf && !preservesCycle
+        }.map(\.oid)
+        if !unsupported.isEmpty {
+            try acceptLoss("目标格式将 \(unsupported.count) 个轮换、随机或打乱点位转换成顺序播放（示例：\(unsupported.prefix(10).map(String.init).joined(separator: "、"))）。")
+            let normalized = Set(unsupported)
+            book.points = book.points.map { normalized.contains($0.oid) ? .init(oid: $0.oid, tracks: $0.tracks) : $0 }
+        }
+        if target != .nob && target != .nod && target != .dab && target != .dab3 && !book.coverOIDs.isEmpty {
+            try acceptLoss("目标适配器将封面码作为普通音频点保留。")
+            book.coverOIDs = []
+        }
+        if target == .nob && book.coverOIDs.count > 1 {
+            try acceptLoss("A8S NOB 仅支持指定一个封面，其他封面作为普通点位保留。")
+            book.coverOIDs = Array(book.coverOIDs.prefix(1))
+        }
+        // Use only tracks referenced by the model when writing target files.
+        let used = Set(book.points.flatMap(\.tracks)).sorted()
+        let idMap = Dictionary(uniqueKeysWithValues: used.enumerated().map { ($0.element, $0.offset) })
+        book.audio = used.map { book.audio[$0] }
+        book.points = book.points.map { .init(oid: $0.oid, tracks: $0.tracks.map { idMap[$0]! }, playback: $0.playback) }
+        let points = book.points.map { BNLWritePoint(code: $0.oid, mediaIDs: $0.tracks) }
+        let output: Data
+        let readback: ReadingPackage
+        switch target {
+        case .bnl:
+            let header = try template().readingSlice(0, 512)
+            output = try BNLWriter.build(header: header, context: .v103, points: points, audio: book.audio)
+            readback = try .readBNL(output, title: book.title)
+            notes += BNLWriter.limitations
+        case .bnf, .bnf10:
+            let modes = Dictionary(uniqueKeysWithValues: book.points.map { point -> (UInt32, UInt16) in
+                if target == .bnf10 { return (point.oid, 1) }
+                switch point.playback {
+                case .cycle: return (point.oid, 0)
+                case .ordered: return (point.oid, 1)
+                case .shuffle: return (point.oid, 2)
+                case .random: return (point.oid, 3)
+                }
+            })
+            output = try BNFWriter.write(template: template(), points: points, audio: book.audio, playbackModes: modes,
+                                         legacyV10: target == .bnf10)
+            // BNFWriter already verifies each command and exact MPEG bytes within
+            // the padded allocation. The BNF input adapter removes source tags.
+            notes.append("BNF 沿用模板设备和书籍身份字段，已回读播放模式、音频和点读码。")
+            if target == .bnf10 { notes.append("BNF v10 保留低位码布局。目标笔选书、登记和纸面点读需要实测。") }
+            return output
+        case .nob:
+            guard let cover = book.coverOIDs.first else { throw PenError.invalid("A8S NOB 需要指定已知的开书点读码。") }
+            output = try PortableNOB.write(book, cover: cover)
+            readback = try PortableNOB.read(output, title: book.title)
+            notes.append("复制至 A8S 时请保留与封面码一致的数字文件名 \(cover).nob。")
+        case .nod:
+            let covers = Set(book.coverOIDs)
+            guard let first = book.coverOIDs.first, let id = book.bookID,
+                  let coverTrack = book.points.first(where: { $0.oid == first })?.tracks.first else {
+                throw PenError.invalid("开放 NOD 需要已知的封面码和本地书号。")
+            }
+            try joinTracks(&book, limit: 1, allowLossy: options.allowLossy, changes: &changes)
+            let coverPoints = book.points.filter { covers.contains($0.oid) }
+            let clip = book.audio[coverPoints[0].tracks[0]]
+            guard (coverPoints.count == 1 || coverPoints.allSatisfy({ book.audio[$0.tracks[0]] == clip })),
+                  book.audio.indices.contains(coverTrack) else {
+                throw PenError.invalid("开放 NOD 的多个封面码必须播放同一段音频。")
+            }
+            let regular = book.points.filter { !covers.contains($0.oid) }
+            let params = NODOpenParameters(bookID: id, userID: "local", bookTime: date("yyyyMMddHHmmss"),
+                                           secret64: NODOpenBook.random(64))
+            output = try NODOpenBook.build(routes: regular.map { .init(code: $0.oid, audio: book.audio[$0.tracks[0]]) },
+                                           coverAudio: clip, coverCodes: book.coverOIDs, parameters: params)
+            readback = try PortableNOD.read(output, title: book.title)
+            notes.append("实验性开放 NOD，需在目标设备上核对登记和点读。")
+        case .t6nod:
+            guard let id = book.bookID else { throw PenError.invalid("T6 NOD 需要一个未占用的本地书号。") }
+            try joinTracks(&book, limit: 4, allowLossy: options.allowLossy, changes: &changes)
+            output = try PortableNOD.writeT6(book, template: template(), bookID: id)
+            readback = try PortableNOD.read(output, title: book.title)
+            notes.append("T6 NOD 使用普通内容点位。安装前须核对目标笔上的本地书号和码段冲突。")
+        case .gmv:
+            guard let id = book.bookID else { throw PenError.invalid("GMV 需要目标书号。") }
+            let profile = try PortableGMV(template())
+            let mask = try profile.mask()
+            output = try PortableGMV.write(book, bookID: id, revision: book.revision ?? 1, mode: profile.mode, mask: mask)
+            readback = try PortableGMV(output).read(title: book.title, mask: mask)
+            notes.append("GMV 使用模板的寻址模式与音频参数，目标笔登记及跨品牌原书点读仍需验证。")
+        case .dab, .dab3:
+            if target == .dab3 {
+                let cover = book.coverOIDs.first
+                // A v3 row plays alternating clips. A linear source is first
+                // joined by explicit request, then the same clip fills both slots.
+                try joinTracks(&book, limit: 1, allowLossy: options.allowLossy, changes: &changes) { point in
+                    point.oid == cover || point.playback != .cycle || point.tracks.count > 2
+                }
+                var repeated = 0
+                book.points = book.points.map { point in
+                    guard point.oid != cover, point.tracks.count == 1 else { return point }
+                    repeated += 1
+                    return .init(oid: point.oid, tracks: [point.tracks[0], point.tracks[0]], playback: .cycle)
+                }
+                if repeated > 0 { changes.append("DAB v3 的 \(repeated) 个单音轨点在两槽写入同一段音频。") }
+            } else {
+                try joinTracks(&book, limit: 1, allowLossy: options.allowLossy, changes: &changes)
+            }
+            output = try PortableXDRWriter.write(book, doubleTrack: target == .dab3)
+            readback = try PortableXDR.read(output, title: book.title, sourceFormat: .dab)
+            notes.append("输出小达人智能 DAB v\(target == .dab3 ? 3 : 2) 安装包，按实际纸面码制包。安装和点读需用麦芽客户端及目标笔验证。")
+        case .piyoBNL, .bxl:
+            try joinTracks(&book, limit: 1, allowLossy: options.allowLossy, changes: &changes)
+            let reference = try options.template == nil ? book.piyoContainer : template()
+            output = try PIYOBook.write(book, template: reference, as: target)
+            readback = try PIYOBook.read(output, title: book.title)
+            notes.append("小猴音频制包使用 Ver03 模板的设备和书籍身份字段。文件回读已校验，实物用笔登记及点读待验证。")
+        case .penpkg, .dar, .das, .unb:
+            throw PenError.invalid("目标格式不支持上述音频转换。")
+        }
+        try book.verifyAudio(in: readback)
+        guard readback.limitations.isEmpty, Set(readback.coverOIDs) == Set(book.coverOIDs) else {
+            throw PenError.invalid("回读发现意外的动作或封面码变化。")
+        }
+        return output
+    }
+
+    private static func joinTracks(_ book: inout ReadingPackage, limit: Int, allowLossy: Bool,
+                                   changes: inout [String], where shouldJoin: (ReadingPackage.Point) -> Bool = { _ in true }) throws {
+        var joinedCount = 0
+        for i in book.points.indices {
+            let point = book.points[i]
+            guard point.tracks.count > limit, shouldJoin(point) else { continue }
+            guard allowLossy else {
+                throw PenError.invalid("点读码 \(point.oid) 超过目标的 \(limit) 个音频槽，若接受无重编码拼接，请启用允许降级。")
+            }
+            var joined = book.audio[point.tracks[0]]
+            for id in point.tracks.dropFirst() {
+                guard let next = MP3Structure.join(joined, book.audio[id]) else {
+                    throw PenError.invalid("点读码 \(point.oid) 的音频无法安全拼接，未写出。")
+                }
+                joined = next
+            }
+            _ = try MP3Decoder.validate(joined)
+            book.points[i] = .init(oid: point.oid, tracks: [book.audio.count])
+            book.audio.append(joined)
+            joinedCount += 1
+        }
+        if joinedCount > 0 { changes.append("已无重编码拼接 \(joinedCount) 个超出目标音频槽限制的点位。") }
+    }
+
+    static func date(_ pattern: String) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.dateFormat = pattern
+        return formatter.string(from: Date())
+    }
+
+    public static func encode<T: Encodable>(_ value: T) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        return try encoder.encode(value)
+    }
+}

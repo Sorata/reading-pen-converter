@@ -252,17 +252,7 @@ public struct BNLBook: Sendable {
         guard media.contains(where: { $0.id == track.id && $0.offset == track.offset && $0.allocatedLength == track.allocatedLength }), track.codec == 1 else {
             throw PenError.invalid("当前仅支持已验证的 BNL MP3 媒体。")
         }
-        let shift = UInt8(truncatingIfNeeded: track.offset >> 8)
-        let position = (0..<4).reduce(UInt8(0)) { $0 &+ UInt8(truncatingIfNeeded: track.offset >> ($1 * 8)) }
-        var result = Data(count: track.allocatedLength)
-        for index in 0..<track.allocatedLength {
-            let increment = UInt8(truncatingIfNeeded: index)
-            var value = Self.xor(data[track.offset + index], position &+ increment)
-            value = (value & 0xdd) | ((value & 2) << 4) | ((value & 0x20) >> 4)
-            value = Self.rol3(value &+ 0x20)
-            result[index] = Self.xor(value, audioKeys[index & 15] &+ shift &+ increment)
-        }
-        return result
+        return Self.decodeAudio(data, offset: track.offset, length: track.allocatedLength, keys: audioKeys)
     }
 
     public func extract(sourceFilename: String, to destination: URL) throws -> BNLDecodedManifest {
@@ -305,6 +295,26 @@ public struct BNLRebuildReport: Codable, Sendable {
 }
 
 extension BNLBook {
+    static func decodeAudio(_ data: Data, offset: Int, length: Int, keys: [UInt8]) -> Data {
+        let shift = UInt8(truncatingIfNeeded: offset >> 8)
+        let position = (0..<4).reduce(UInt8(0)) { $0 &+ UInt8(truncatingIfNeeded: offset >> ($1 * 8)) }
+        var result = Data(count: length)
+        data.withUnsafeBytes { source in
+            result.withUnsafeMutableBytes { destination in
+                let source = source.bindMemory(to: UInt8.self)
+                let destination = destination.bindMemory(to: UInt8.self)
+                for index in 0..<length {
+                    let increment = UInt8(truncatingIfNeeded: index)
+                    var value = xor(source[offset + index], position &+ increment)
+                    value = (value & 0xdd) | ((value & 2) << 4) | ((value & 0x20) >> 4)
+                    value = rol3(value &+ 0x20)
+                    destination[index] = xor(value, keys[index & 15] &+ shift &+ increment)
+                }
+            }
+        }
+        return result
+    }
+
     static func encodeAudio(_ plain: Data, offset: Int, keys: [UInt8]) -> Data {
         let shift = UInt8(truncatingIfNeeded: offset >> 8)
         let position = (0..<4).reduce(UInt8(0)) { $0 &+ UInt8(truncatingIfNeeded: offset >> ($1 * 8)) }
