@@ -1,87 +1,142 @@
+<p align="center">
+  <img src="assets/AppIcon.png" width="128" alt="一起笑的小猴、小男孩、公交车、小蝌蚪和毛毛虫">
+</p>
+
 # 点读包转换
 
-在 macOS 和 Windows 上离线转换点读包。选择源文件和目标格式，即可把支持的正文点读码、MP3 和播放顺序导出给另一种点读笔。也可以先保存为通用中间包 `.penpkg`，再为不同的笔分别导出。
+在 macOS 和 Windows 上离线转换点读包。把书拖进窗口，选好输出格式和存放目录，点击**开始转换**。应用会自动识别源包、校验点读码和音频，并显示每本书的转换结果。
 
-## 下载安装
+[下载正式版](https://github.com/Thregren/reading-pen-converter/releases/latest) · [支持的格式](#支持的格式) · [常见问题](#常见问题) · [命令行](#命令行) · [从源码构建](#从源码构建)
 
-| 设备 | 解压后打开 | 最新版下载 |
+## 下载与安装
+
+| 系统 | 下载 | 完整解压后打开 |
 | --- | --- | --- |
-| macOS 14 或更新版本，Apple 芯片或 Intel | 点读包转换.app | [macOS 通用版 ZIP](https://github.com/Thregren/reading-pen-converter/releases/latest/download/ReadingPenConverter-macOS-universal.zip) |
-| 64 位 Windows，Intel 或 AMD | ReadingPenConverter.exe | [Windows x64 ZIP](https://github.com/Thregren/reading-pen-converter/releases/latest/download/ReadingPenConverter-windows-x64.zip) |
-| Windows on Arm | ReadingPenConverter.exe | [Windows ARM64 ZIP](https://github.com/Thregren/reading-pen-converter/releases/latest/download/ReadingPenConverter-windows-arm64.zip) |
+| macOS 14 及以上，Apple 芯片或 Intel | [macOS 通用版](https://github.com/Thregren/reading-pen-converter/releases/latest/download/ReadingPenConverter-macOS-universal.zip) | `点读包转换.app` |
+| Windows，Intel 或 AMD 64 位 | [Windows x64](https://github.com/Thregren/reading-pen-converter/releases/latest/download/ReadingPenConverter-windows-x64.zip) | `ReadingPenConverter.exe` |
+| Windows on Arm | [Windows ARM64](https://github.com/Thregren/reading-pen-converter/releases/latest/download/ReadingPenConverter-windows-arm64.zip) | `ReadingPenConverter.exe` |
 
-Windows 请完整解压 ZIP，运行库和内置模板与程序放在一起。macOS 应用使用本地临时签名，尚未经过 Apple 公证。发布页提供版本说明和 SHA-256 校验值。[查看最新 Release](https://github.com/Thregren/reading-pen-converter/releases/latest)
+Windows 版请保留程序旁的运行库和 `Resources` 文件夹。macOS 版使用本地临时签名，尚未经过 Apple 公证。可用发布页的 [SHA256SUMS.txt](https://github.com/Thregren/reading-pen-converter/releases/latest/download/SHA256SUMS.txt) 校验下载文件。
+
+## 第一次转换
+
+1. **拖入一本书、多本书或整个文件夹。** 压缩包请先解压。也可以在窗口中选择文件，Mac 支持 `⌘O`。应用只做识别，展示机型、包版本和点位信息。确认列表后可移除不需要的文件。
+2. **选择输出格式。** 按目标笔选择品牌、格式和版本。毛毛虫 BNL、BNF v11 已带模板。需要其他原厂模板时，窗口会提示选择。只有想更改码表、封面码、书号或播放行为时，才需要打开「转换选项」。
+3. **选择存放目录，点击「开始转换」。** 窗口实时显示处理进度、回读结果和错误。个别文件失败时，其余文件继续。结束后可查看成功数、失败数并打开存放目录。
+
+**例子**　把毛毛虫的书转给小猴皮皮，拖入原书后选择「小猴皮皮 BNL」或「小猴皮皮 BXL」，选择兼容的小猴 Ver03 原包作模板，再选目录并开始。两个品牌都使用 `.bnl`，软件会读包头来区分。无需手动改扩展名。
+
+每个输出包旁有一份 `.conversion.json` 报告，记录点位数、音频数和行为变化。每批另有一份 `转换记录-*.log`，包含各文件的处理阶段、输出路径和失败原因。日志可能含本地路径，分享前请检查。
+
+### 批量转换与同名文件
+
+- 拖入文件夹时，递归扫描支持的扩展名，跳过隐藏文件和符号链接。每批共用一个目标格式、一组转换选项和一个存放目录。
+- 普通输出名为「原书名-转换」，重名时追加序号。A8S NOB 使用开书码命名，已有同名文件时请换目录。程序不会覆盖已有点读包和报告。
+- 写出毛毛虫 BNL 或 BNF 时会检查同目录的注册码段，合订本中的空码也可能占用范围。遇到明确冲突，会在所选目录下新建标有「单独安装」的子目录，并在结果、日志和报告中提醒。**码段重叠的包请分开安装。** 目录检查无法覆盖笔中其他位置和设备缓存。
+- macOS 关闭最后一个窗口后应用退出。写入期间请等待完成。书籍音频导出、检查报告和毛毛虫原包重建在文件行的更多操作菜单中，固件音频提取在「工具」菜单中。
+
+## 支持的格式
+
+识别结果中的版本指点读包的文件布局。多款笔共用的 BNF 包头未必含有品牌信息，无法确认的机型会显示「机型未确定」。选择目标前，请先核对笔能使用的格式和版本。
+
+| 品牌或格式 | 支持的内容 | 写出条件 |
+| --- | --- | --- |
+| 毛毛虫 BNL | v103 模式 2 的正文、音频和播放列表 | 已核验的 The Journey 原始模板头，正式版内置 |
+| BNF v11 | 顺序、轮换及已识别的随机播放 | 单组模板，正式版内置。正文码至少为 100000 |
+| BNF v10 | 低位码布局的普通音频点 | 原生 v10 模板，正文码 1–99997，顺序播放 |
+| 小猴皮皮 BNL / BXL | Ver03 普通音频、空码和错序目录，保留原生数据 | 原包可切换 BNL / BXL。重建正文需 Ver03 模板，每码一段 MP3 |
+| 小蝌蚪 A8S NOB | V3 普通点读、封面、轮换、部分旧版短索引包 | 开书码。保留毛毛虫互动时另选「保留游戏与听写」 |
+| 小蝌蚪 T6 NOD | V1 普通内容，每码最多四段主音轨 | 同机型 NOD 模板和可用书号 |
+| 开放 NOD | 实验性 V1 开书模式，每码一段音频 | 已知封面码和本地书号 |
+| 宝宝巴士 GMV | 01.00.00 模式 0 和 1 的普通音频点 | 同机型 GMV 模板和可用书号。读取时也可指定源模板 |
+| 小达人 DAB v2 / v3 | 正文、封面、v3 双音轨轮换 | 已知封面码，正文码 1–56000，v2 单轨，v3 双槽 |
+| 小达人 DAR / DAS | 已安装的 DAB v2/v3 或 UNB v2 布局 | 目标笔的同格式安装包作模板，正文码位须匹配 |
+| 小达人普通 UNB v2 | 正文、单音轨或双音轨轮换 | 原厂普通 v2 模板，可重建稀疏码表 |
+| 通用中间包 `.penpkg` | 点读码、音频、顺序、封面、书号和部分原生数据 | 无需模板，可直接保存并重复导出 |
 
 ## 跨品牌转换
 
-1. 点击「跨品牌转换…」，选择源点读包。源格式默认自动识别，也可手动指定，例如区分小猴 BNL 和毛毛虫 BNL。
-2. 选择目标格式。如果面板提示选择模板，请提供与目标笔兼容的原包。写出毛毛虫 BNL 和 BNF v11 时可以直接使用内置模板。
-3. 如果目标笔读到的码值不同，展开「转换选项」导入实测码表，也可按需指定封面码或书号。点击「转换并保存…」，选择新文件名。结果旁的 `.conversion.json` 会列出输出点位数、音轨数和播放行为的变化。
+每条转换路径都先把源书读入 `.penpkg` 使用的中间模型，再由目标写入器制包并回读校验。一次转换在内存中完成。想把同一本书转给多支笔，可先导出一份「点读中间包」，以后拖入这份文件，按目标笔分别导出。
 
-只转换一次时，程序在内存中完成中间转换。要为多支笔导出同一本书，可先将目标设为 `.penpkg`。下次将它选作源文件，即可更换目标格式或码表。中间包可保存点读码、封面码、音频、播放顺序、书号和已识别的源格式限制。
+**同一个纸面位置可能被不同品牌读成不同编号。** 默认沿用包里的数值码。若两支笔实测的编号不同，可在「转换选项」导入 JSON 码表。下例将原书的两个码分别换成目标笔实测的码。封面码也应填写转换后的编号。
 
-在两端都可将单个 `.nob`、`.gmv`、`.dar` 或 `.penpkg` 等文件直接拖入主窗口。macOS 还可按 `⌘O` 选择文件或文件夹。单独拖入 BNF 或 BNL 时，应用会自动选择转换方向。要自行指定目标，请从「跨品牌转换…」选择它们。
-
-### 支持的格式与模板
-
-| 格式 | 可导入的内容 | 写出条件 |
-| --- | --- | --- |
-| 毛毛虫 BNL | v103 模式 2 的普通音频点及播放列表 | 兼容的 BNL 模板 |
-| BNF v10 | 已验证低位码布局的普通音频点及播放列表 | 原生 v10 低位码模板，1–99997 正文码，顺序播放 |
-| BNF v11 | 普通音频点，含顺序、轮换和已识别的随机模式 | 已验证的 v11 单组模板，点读码至少为 100000 |
-| 小蝌蚪 A8S NOB | V3 普通音频点及封面，含常见顺序、轮换和部分旧版固件附带的加密短索引包 | 已知的开书点读码，安装时保留同码的数字文件名 |
-| 小蝌蚪 T6 NOD | V1 普通内容点，每码最多四段主音轨 | 同机型原生普通点读 NOD 模板，可用书号 |
-| 开放 NOD | 实验性 V1 开书模式，每码一段音频 | 已知封面点读码和本地书号 |
-| 宝宝巴士 GMV | 可校验音频的模式 0 和 1 普通点读 | 同机型原生 GMV 模板和可用书号。读入时也可指定源模板 |
-| 小猴皮皮 BNL / BXL | 已验证的 Ver03 连续正文码、单段 MP3，另保留完整原包 | 原包可切换 BNL / BXL 模式。重建正文使用已验证的 Ver03 模板、连续码及每码一段 MP3 |
-| 小达人 DAB v2 / v3 | 正文索引、MP3、已确认的封面码及 v3 双音轨轮换 | 需要已知的封面码及 1–56000 的正文码。v2 每码单段，v3 每码两槽轮换 |
-| 小达人 DAR 普通安装包 | 已识别的正文和原包 | 用目标笔的已安装模板替换正文，支持 DAB v2/v3 结构及已重定位的 UNB v2 结构 |
-| 小达人 DAS 智能安装包 | 已识别的正文、封面及原包 | 用目标笔的已安装模板替换音频，支持 DAB v2/v3 和 UNB v2 结构 |
-| 小达人 UNB 普通 v2 | 已识别的正文和原包 | 用原厂制作工具生成的普通 v2 模板重建正文码表。每码一段或两段轮换 |
-
-转换默认拦截已识别的行为损失。确认可以接受时，勾选「允许降级」或使用 `--allow-lossy`。封面改为普通点、轮换改为顺序及超出音频槽后的无重编码拼接都会写入 `.conversion.json`。要在 A8S 保留已支持的 BNL 游戏和听写，请使用原有游戏制包入口。
-
-异品牌笔可能把同一纸面读成不同的编号。已经实测两个编号时，可导入 `{"原码": 目标码}` 格式的 JSON，例如 `{"40000001": 53000001}`。码表里的数值要用十进制。文件回读覆盖点位与音频，纸面识别和设备登记需要实体笔确认。
-
-### 小猴皮皮的正文与原包
-
-小猴原包导入时，已解出的正文可导往其他品牌。中间包仍保留原生正文，音频和码位未改时可以无损写回 BNL/BXL。修改过的中间包会走模板制包并回读核对码和音频。没有独立封面字段的小猴布局会把指定封面码保留为普通音频点，需要显式允许降级。
-
-### 小达人的 DAB、DAR、DAS 与 UNB
-
-小达人已确认的引导音频、无码封面及部分 UNB 附加音轨也可保存在中间包。跨品牌导出使用已匹配点读码的音轨。智能 DAB v2/v3 是供麦芽客户端安装的制包文件。v3 会在原本只有一段音频的点位上为两槽写入同一段。小猴样本的点读码超过小达人的范围，导出 DAB 时需提供小达人实际读到的码。[小达人安装格式参考](https://github.com/kings0527/talking-pen-toolkit)
-
-- **从其他品牌写出 DAR 或 DAS**。选择从目标笔取得的同格式已安装包作模板。用 `inspect-package` 查看模板的有效码位，源书正文须与这些点位一一对应，必要时导入目标笔实测码表。输出沿用模板的开书设置、安装槽位、引导音频及无码封面。双槽点位只有一段音频时会写入两次，超出槽数的音轨拼接需要明确允许降级。DAB 结构的 DAS 也可替换已映射的封面音频。上笔验证前请备份该槽的原包。
-- **从其他品牌写出 UNB**。使用原厂制作工具生成的普通 UNB v2 模板。可重建 1–65535 的稀疏正文码表，最多 50000 条音频描述。采用默认开书码的模板要求最小正文码为 25001。输出沿用模板的无码封面音频，源书的封面码可在允许降级后写为普通点位。
-- **原样恢复 DAR、DAS 或 UNB**。先把原包导出为 `.penpkg`。要取回原包时，以这个中间包为源，选回原来的格式，留空目标模板。程序核对原包和中间包的正文、音频等信息后，逐字节写回原文件的内容。已经成功导入并保留原包的游戏或额外音轨 UNB 也可按此方式恢复。
-
-### 命令行示例
-
-```sh
-swift run penconvert formats
-swift run penconvert inspect-package "源书.nob"
-swift run penconvert convert-as "旧版.bnf" penpkg "中间书.penpkg" --source-format bnf-v10
-swift run penconvert convert-as "中间书.penpkg" bnf "新版.bnf" \
-  --template "v11原生模板.bnf" --oid-map "目标笔实测码表.json"
-swift run penconvert convert-as "源书.nob" penpkg "中间书.penpkg"
-swift run penconvert convert-as "中间书.penpkg" t6nod "目标书.nod" \
-  --template "T6原生模板.nod" --book-id 201 --oid-map "实测码表.json" --allow-lossy
-swift run penconvert convert-as "小猴原包.bnl" bxl "小猴目标.bxl"
-swift run penconvert convert-as "小猴原包.bxl" penpkg "小猴正文.penpkg"
-swift run penconvert convert-as "中间书.penpkg" bxl "小猴新包.bxl" --template "Ver03原包.bxl"
-swift run penconvert convert-as "小达人原包.dab" penpkg "小达人正文.penpkg"
-swift run penconvert convert-as "中间书.penpkg" dab "智能教材.dab" \
-  --oid-map "小达人实测码表.json" --cover 51001
-swift run penconvert convert-as "双音轨.penpkg" dab-v3 "双音轨教材.dab" --cover 51001
-swift run penconvert convert-as "中间书.penpkg" das "目标书.das" \
-  --template "目标笔已安装模板.das" --oid-map "目标笔实测码表.json"
-swift run penconvert convert-as "中间书.penpkg" dar "目标书.dar" \
-  --template "目标笔已安装模板.dar" --oid-map "目标笔实测码表.json" --allow-lossy
-swift run penconvert convert-as "中间书.penpkg" unb "新教材.unb" \
-  --template "普通v2模板.unb" --oid-map "目标笔实测码表.json" --allow-lossy
+```json
+{
+  "40000001": 51001,
+  "40000002": 25001
+}
 ```
 
-自制点读书可以通过 `penconvert make-package 清单.json 自制书.penpkg` 从已有 MP3 制作中间包。下例中的 MP3 路径相对于清单文件所在目录。
+程序会检查重复编号、音频引用和目标格式限制。默认拦截已知的行为损失。接受把轮换改成顺序、拼接多段音频或省略未支持的互动时，可勾选「允许降级」。变化会记录在报告里。文件通过回读后，仍需在目标笔上核对选书、纸面点读和实际播放。
+
+### 小猴皮皮
+
+- 合订本可保留不连续码和空位，不会强行重排书上的编号。支持最多 65535 个有效点位，从最小码到最大码含首尾最多 100 万个位置。
+- 一个码有多段音频时，可允许降级后按顺序拼接。若同一点混有单声道和双声道，且采样率一致，Mac 可在转换选项启用 FFmpeg 统一声道。仅相关单声道片段会重新编码，报告列出受影响的点读码。该功能默认关闭，需要带 libmp3lame 的 `/opt/homebrew/bin/ffmpeg` 或 `/usr/local/bin/ffmpeg`。普通转换无需安装 FFmpeg。
+- 从小猴原包导出的中间包会保留原生正文。点位和音频未改动时，可直接写回 BNL 或 BXL。v0.8.0 留下的仅含原包且未设置书号或修订号的中间包，会重新尝试解析正文。
+
+### 小达人
+
+DAB 是供麦芽客户端安装的制包文件。写出 v3 时，单音轨点位会向两个槽写入同一段录音。原书码值超出小达人范围时，请导入目标笔实测码表。
+
+- **DAR、DAS** 会沿用模板的开书设置、安装槽位、引导音频和无码封面。可先用 `inspect-package` 查看模板点位，逐一对应源书正文。DAB 布局的 DAS 可替换已映射的封面音频。上笔前请备份原槽位。
+- **普通 UNB v2** 可重建 1–65535 的稀疏码表，最多 50000 条音频描述。采用默认开书码的模板要求最小正文码为 25001。输出沿用模板的无码封面。
+- **原包恢复**　从 DAR、DAS 或 UNB 导出的中间包若包含原生数据，可选回原格式并留空模板。程序核对正文和属性后，按原字节恢复。修改过的中间包需要兼容模板重新制包。
+
+### 小蝌蚪 A8S
+
+普通点读选择「A8S 普通点读 NOB」。毛毛虫普通书没有已知封面、游戏目录或未迁移行为时，程序会选择映射后最小的顺序播放点作为开书码，并在日志和报告中注明。手动指定的有效封面码优先。
+
+要保留互动，请选「A8S 保留游戏与听写 NOB」。支持原始毛毛虫 BNL 或带有完整游戏目录的中间包。导出时会核对游戏数据摘要、点位及音频。支持的拼音听写会按原记录留出书写时间。识字与答题游戏会保留已识别的入口、答题码和反馈音。
+
+双语题库可能生成两个提问版本。安装时保留数字文件名，每次只装一个版本。个别提示、重复答题计数、课评及原机系统控制可能不同，具体请看转换报告。
+
+## 常见问题
+
+| 现象 | 处理方式 |
+| --- | --- |
+| 拖入后没有自动转换 | 检查输出格式和存放目录是否已选，按提示补充必需的模板，然后点击「开始转换」 |
+| 文件显示「机型未确定」 | 查看已识别的格式和版本。共享布局通常可以继续转换 |
+| 找不到开书码或书号 | 在「转换选项」填写目标笔实测的封面码或未占用的书号 |
+| 小猴包提示需要连续点读码 | 使用 v0.9.0 或更新版本，确认有效点位数和码值跨度在上表范围内 |
+| 出现截断的 MP3 | 毛毛虫导入器会尝试从同书完整录音中匹配并按帧恢复。无法可靠恢复时，请按日志检查原包 |
+| 回读通过但点纸面没反应 | 核对选书入口、数字文件名、目标笔实测码和已安装书的码段冲突 |
+
+## 命令行
+
+从源码目录使用 `swift run penconvert`。也可以运行本地构建产生的 `dist/penconvert`，或 Windows 版目录中的 `penconvert.exe`。
+
+```sh
+# 查看支持的目标与源包信息
+swift run penconvert formats
+swift run penconvert identify "绘本目录" "另一本.bnf"
+swift run penconvert inspect-package "源书.nob"
+
+# 按所选目标批量导出到已有目录
+swift run penconvert convert-selected penpkg "输出目录" -- "第一本.bnf" "第二本.bnl"
+swift run penconvert convert-selected bnl "输出目录" --template "毛毛虫模板.bnl" -- "中间书.penpkg"
+swift run penconvert convert-selected a8s-game "输出目录" -- "游戏书.penpkg"
+
+# 指定单个输出文件
+swift run penconvert convert-as "小猴原书.bnl" penpkg "中间书.penpkg" --source-format piyo-bnl
+swift run penconvert convert-as "中间书.penpkg" bxl "目标书.bxl" --template "小猴模板.bxl"
+swift run penconvert convert-as "中间书.penpkg" t6nod "目标书.nod" \
+  --template "T6模板.nod" --book-id 201 --oid-map "实测码表.json"
+swift run penconvert convert-as "中间书.penpkg" dab "智能教材.dab" \
+  --oid-map "实测码表.json" --cover 51001
+swift run penconvert convert-as "中间书.penpkg" das "目标书.das" \
+  --template "已安装模板.das" --oid-map "实测码表.json"
+```
+
+命令行需要模板时请用 `--template` 指定。允许简化播放行为用 `--allow-lossy`，Mac 上为小猴统一混合声道需再加 `--normalize-channels`。不同格式的源模板、目标模板和实测码表请分别提供。
+
+- `identify` 只读识别并返回 JSON 数组。`convert-selected` 每行输出一条 JSON 事件，最后的 `summary` 包含成功数、失败数、输出路径和日志路径。批量调用请检查 `failed`。出现 `isolated: true` 表示有包需要分开安装。
+- 批量路径很长时，可把 UTF-8 JSON 路径数组写入标准输入。先用 `identify --paths-stdin` 展开目录，再向 `convert-selected 目标 目录 --paths-stdin` 传入已确认的文件列表。
+- `convert-as` 使用指定的文件名。发生注册码冲突会停止写入，便于脚本自行安排目录。
+
+### 从 MP3 制作点读书
+
+把以下内容保存为 `清单.json`，音频路径相对于清单所在目录。运行 `swift run penconvert make-package 清单.json 自制书.penpkg`，再将中间包拖进主窗口选择目标格式。
 
 ```json
 {
@@ -94,75 +149,24 @@ swift run penconvert convert-as "中间书.penpkg" unb "新教材.unb" \
 }
 ```
 
-格式参考包括 [PIYO-PEN-General](https://github.com/Shermanxwz/PIYO-PEN-General)、[OpenPen GMV](https://github.com/604640310fsx-pixel/babybus-g4-pen-reverse)、[xkd-nod-tools](https://github.com/mawag/xkd-nod-tools)、[reading-pen-maker](https://github.com/jadechoulu/reading-pen-maker)、[talking-pen-toolkit](https://github.com/kings0527/talking-pen-toolkit) 和 [xiaodaren-mac](https://github.com/54philos/xiaodaren-mac)。
-
-## 批量转换
-
-**拖入整个文件夹**即可转换其中的 BNF 和 BNL，包括子文件夹。也可在 macOS 首页点击「打开文件或文件夹…」，或在 Windows 点击「选择文件夹…」。选定文件夹后立即开始，结果和报告直接存到各源文件旁。遇到注册码冲突或 NOB 文件名冲突时，结果会写入源文件旁以「-转换」结尾的子文件夹。格式不支持或校验失败的包会跳过，其余文件继续转换，跳过原因可在完成后查看。重复拖入时，App 会核对已有结果及其报告。
-
-单独拖入 BNF 或 BNL 时，音频版可选保存文件名。识别到听写、游戏或需要保留低位点读码与轮换播放的 BNL 时，应用会生成 A8S NOB，可选保存文件夹，文件名沿用开书码。一起拖入多个 BNF 或 BNL 时，可为这批书选择同一输出文件夹。
-
-批量转换会检查输出目录中已有 BNF、BNL 的注册码段，以免与新包冲突。目标笔其他目录里的包和设备缓存需要另行核对。
-
-BNL 转 BNF 时，如果遇到截断的 MP3，App 会在同一本书的完整录音中查找相同的字节，并按 MP3 帧边界恢复片段。转换报告会记录修复的录音、来源和受影响的点读码。找不到可靠匹配时，App 会提示媒体编号和引用它的点读码。
-
-### BNF 与毛毛虫 BNL 的批量转换会保留什么？
-
-App 从源包读取数值点读码、播放列表和 MP3 音频，按原数值点读码重建目标格式的索引和音频，然后回读新包核对对应关系。
-
-- **保留**有效音频点的原数值点读码及对应音频。当前使用固定的目标模板，输出新包会继承模板的部分身份字段。
-- **简化**已识别的系统控制和部分非音频事件。BNF 转 BNL 时，轮换或随机播放会变成固定列表。转换报告会记录相关变化，遇到超出支持范围的命令，转换会报错。
-- **按原码写出**。同一纸面位置必须在目标笔上产生可命中新包的编号，才能播出对应音频。在目标笔上使用原书前，请先试点实际纸面。
-
-| 样本 | 方向 | 文件级验证 |
-| --- | --- | --- |
-| 《GoGo 默认卡－儿歌》 | BNF → BNL | 原有的 1 个有效音频码保持一致 |
-| 《Who Did That》 | BNL → BNF | 原有的 99 个有效音频码逐个一致 |
-
-## A8S 听写和游戏
-
-macOS 与 Windows 使用同一套原生 NOB 写入器，转换时无需 Wine、Python 或官方 DLL，也无需选择固件和游戏模板。
-
-- **拼音听写**沿用原书入口，依次播放题目并按原记录留出书写时间。
-- **识字和答题游戏**保留原普通点读、已识别的游戏入口、答题码和反馈音。支持点图选题、自动出题、按顺序或累计多次答对、课评和三题池等已经验证的题库布局。
-- **双语题库**在同名「-转换」目录下分别生成中文和英文提问版。两版使用同一组纸面码，笔中每次只保留一版。
-- **兼容差异**会写入转换报告，包括个别继续提示、重复答题计数、课评的错页或超时提示、系统控制及成绩上报。轮换录音按固定顺序逐条播放。
-
-导入 A8S 时保留数字文件名。先在原书上点选书点，再点原书听写或游戏按钮。开书码与识别出的游戏入口可在转换报告中查看。软件验证使用原包和官方播放器回放，纸面识别和多本同装仍需要实体笔验证。
-
-```sh
-./dist/penconvert inspect "书名.bnl"
-./dist/penconvert convert-kind "书名.bnl"
-./dist/penconvert convert-bnl-to-a8s "书名.bnl" "已存在的输出文件夹"
-```
-
 ## 从源码构建
 
-macOS 构建需要 Swift 6 工具链、用于打包的 Python 3，以及经过验证的 BNF v11 单组和 BNL 模式 2 音频模板。源码仓库不含模板原文件，可用下列环境变量指定本地路径。BNL 编解码组件已内置兼容表，构建音频转换功能无需原始固件。
+**macOS** 需要 Swift 6、Python 3 和经过验证的 BNF v11 单组模板与毛毛虫 BNL 模式 2 模板。源码仓库不包含原厂模板。打包脚本会生成 Apple 芯片和 Intel 通用版应用、ZIP 和命令行工具。
 
 ```sh
+swift test
 PENCONVERT_TEMPLATE_BNF="/path/to/target.bnf" \
 PENCONVERT_TEMPLATE_BNL="/path/to/target.bnl" ./scripts/build.sh
-swift test
 ```
 
-构建脚本会为两种架构编译并合并 App 和命令行工具。构建后，可从 `dist/` 打开 App 或运行命令行工具。直接运行 `./dist/penconvert` 可查看命令列表，其中包括包检查、目录转换、音频提取和 BNL 重封包。
-
-```sh
-./dist/penconvert convert-folder "./dist/点读包转换.app/Contents/Resources" "/path/to/books"
-```
-
-在 Windows 上构建时，使用与目标架构一致的 Swift 工具链、Visual Studio C++ 工具和 .NET 10 SDK。打包脚本默认输出到 `dist/windows/`。
+**Windows** 需要匹配目标架构的 Swift 工具链、Visual Studio C++ 构建工具和 .NET 10 SDK。输出在 `dist/windows/`。
 
 ```powershell
-./scripts/build-windows.ps1 -TemplateBnf 'C:\templates\target.bnf' -TemplateBnl 'C:\templates\target.bnl'
+./scripts/build-windows.ps1 -Architecture x64 -TemplateBnf 'C:\templates\target.bnf' -TemplateBnl 'C:\templates\target.bnl'
 ```
 
-| 路径 | 用途 |
-| --- | --- |
-| [Sources/PenMac](Sources/PenMac) | SwiftUI 界面、Finder 拖放与保存流程 |
-| [Windows](Windows) | Windows Forms 界面、文件资源管理器拖放与保存流程 |
-| [Sources/PenCore](Sources/PenCore) | 格式解析、转换、回读校验和码段冲突检查 |
-| [Sources/PenCLI](Sources/PenCLI) | 命令行入口 |
-| [scripts/a8s](scripts/a8s) | 官方制包库对照工具 |
-| [Tests/PenCoreTests](Tests/PenCoreTests) | 解析、写出和冲突检查测试 |
+解析器、中间模型、目标写入器和转换会话在 [PenCore](Sources/PenCore)。[Mac 界面](Sources/PenMac) 直接使用同一核心，[Windows 界面](Windows) 通过 [命令行工具](Sources/PenCLI) 读取识别结果和实时事件。[回归测试](Tests/PenCoreTests) 覆盖各格式读写、码表、冲突、音频与日志。
+
+## 参考项目
+
+感谢公开点读包格式研究的作者。相关项目包括 [PIYO-PEN-General](https://github.com/Shermanxwz/PIYO-PEN-General)、[babybus-g4-pen-reverse](https://github.com/604640310fsx-pixel/babybus-g4-pen-reverse)、[xkd-nod-tools](https://github.com/mawag/xkd-nod-tools)、[reading-pen-maker](https://github.com/jadechoulu/reading-pen-maker)、[talking-pen-toolkit](https://github.com/kings0527/talking-pen-toolkit) 和 [xiaodaren-mac](https://github.com/54philos/xiaodaren-mac)。MP3 校验使用 [minimp3](Sources/CMP3Decoder/UPSTREAM.md)。

@@ -112,8 +112,8 @@ public enum Inspector {
             details["普通音频点"] = String(gmv.actions.count)
             details["其他动作"] = String(gmv.limitations.count)
         } else if suffix == "penpkg" {
-            let package = try JSONDecoder().decode(ReadingPackage.self, from: data)
-            try package.validate()
+            let package = try ReadingPackageConversion.read(data, suffix: suffix, title: url.lastPathComponent,
+                                                            sourceTemplate: nil)
             format = "点读中间包"; status = "中间模型已校验"
             details["书名"] = package.title
             details["普通音频点"] = String(package.points.count)

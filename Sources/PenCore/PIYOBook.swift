@@ -1,6 +1,6 @@
 import Foundation
 
-/// PIYO's contiguous, ordinary audio directory. PIYO and Chomp BNL share the
+/// PIYO's ordinary audio directory. PIYO and Chomp BNL share the
 /// media transform, but their pointer encoding and secondary tables differ.
 enum PIYOBook {
     private static let eventFields = [
@@ -10,15 +10,15 @@ enum PIYOBook {
         0xdc, 0x48, 0x4c, 0x50, 0x54, 0x58, 0x5c, 0x60, 0x64, 0x68, 0x6c
     ]
     private static let mediaBase = 8200
-    private static let invalidBody = PenError.invalid("小猴正文不是已核验的连续码、单模式音频目录。")
+    private static let maximumSpan = 1_000_000
+    private static let invalidBody = PenError.invalid("小猴正文目录不符合已核验的单模式音频布局。")
 
     private struct Directory {
         let format: ReadingPackage.Format
         let version: String
         let parameter: UInt8
         let keys: [UInt8]
-        let firstOID: UInt32
-        let slots: [Int]
+        let routes: [(oid: UInt32, media: Int)]
         let tracks: [BNLMedia]
 
         init(_ data: Data) throws {
@@ -43,45 +43,54 @@ enum PIYOBook {
             let first = try pointer(0x194), last = try pointer(0x198)
             let secondary = try pointer(0x190), inactiveTable = try pointer(0x1a0)
             let reserved = Int(UInt32.max)
-            guard routeTable == 512, first > 0, last >= first, last - first < 65_535,
+            guard routeTable == 512, first > 0, last >= first, last - first < maximumSpan,
                   try pointer(0x1c) == last - first, try pointer(0x30) == 1,
                   try pointer(0x34) == 0, try pointer(0x19c) == reserved,
                   try pointer(0x150) == reserved, try pointer(routeTable) == reserved,
                   try pointer(0xa0) == mediaTable, mediaCount > mediaBase, mediaCount <= 65_536,
                   secondary < inactiveTable, inactiveTable < mediaTable,
                   mediaTable <= data.count - mediaCount * 8 else { throw invalidBody }
-            firstOID = UInt32(first)
-            let count = last - first + 1, pointerBytes = (count + 1) * 4
+            // The three pointer tables cover the whole OID range. Only occupied
+            // entries have a record, and physical record order can differ from OID order.
+            let span = last - first + 1, pointerBytes = (span + 1) * 4
             var cursor = routeTable + pointerBytes
             for field in eventFields {
                 guard try pointer(field) == cursor, try data.u16(cursor) == 0 else { throw invalidBody }
                 cursor += 2
             }
-            guard cursor <= secondary - 4 - count * 4,
-                  try pointer(0x1b4) == cursor, try data.u16(cursor) == count,
-                  try data.u16(cursor + 2) == 0 else { throw invalidBody }
+            let count = Int(try data.u16(cursor))
+            guard count > 0, count <= span, try pointer(0x1b4) == cursor,
+                  try data.u16(cursor + 2) == 0, cursor + 4 + count * 8 == secondary,
+                  try pointer(secondary) == reserved, try pointer(inactiveTable) == reserved,
+                  inactiveTable == secondary + pointerBytes + count * 4,
+                  mediaTable == inactiveTable + pointerBytes else { throw invalidBody }
             cursor += 4
             for index in 1...count {
                 guard try data.u32(cursor) == index else { throw invalidBody }
                 cursor += 4
             }
-            guard cursor + count * 4 == secondary, try pointer(secondary) == reserved,
-                  inactiveTable == secondary + pointerBytes + count * 4,
-                  mediaTable == inactiveTable + pointerBytes else { throw invalidBody }
-            var routes: [Int] = []
-            routes.reserveCapacity(count)
-            for index in 1...count {
-                let secondaryRecord = secondary + pointerBytes + (index - 1) * 4
-                let media = Int(try data.u16(cursor + 2))
-                guard try pointer(routeTable + index * 4) == cursor, try data.u16(cursor) == 1,
-                      try pointer(secondary + index * 4) == secondaryRecord, try data.u32(secondaryRecord) == 0,
-                      try pointer(inactiveTable + index * 4) == reserved,
-                      (mediaBase..<mediaCount).contains(media) else { throw invalidBody }
-                routes.append(media)
-                cursor += 4
+            var entries: [(oid: UInt32, media: Int)] = []
+            entries.reserveCapacity(count)
+            var seen = Set<Int>()
+            for index in 1...span {
+                let record = try pointer(routeTable + index * 4)
+                let secondaryRecord = try pointer(secondary + index * 4)
+                guard try pointer(inactiveTable + index * 4) == reserved else { throw invalidBody }
+                if record == reserved {
+                    guard secondaryRecord == reserved else { throw invalidBody }
+                    continue
+                }
+                let offset = record - cursor
+                guard offset >= 0, record < secondary, offset.isMultiple(of: 4),
+                      seen.insert(record).inserted, try data.u16(record) == 1,
+                      secondaryRecord == secondary + pointerBytes + offset,
+                      try data.u32(secondaryRecord) == 0 else { throw invalidBody }
+                let media = Int(try data.u16(record + 2))
+                guard (mediaBase..<mediaCount).contains(media) else { throw invalidBody }
+                entries.append((oid: UInt32(first + index - 1), media: media))
             }
-            guard try pointer(inactiveTable) == reserved else { throw invalidBody }
-            slots = routes
+            guard entries.count == count else { throw invalidBody }
+            routes = entries
 
             let body = try pointer(mediaTable), directoryEnd = mediaTable + mediaCount * 8
             guard body >= directoryEnd + 4, body - directoryEnd - 4 < 512, body.isMultiple(of: 512),
@@ -106,6 +115,11 @@ enum PIYOBook {
         }
     }
 
+    static func directoryCounts(_ data: Data) throws -> (points: Int, media: Int) {
+        let directory = try Directory(data)
+        return (directory.routes.count, directory.tracks.count)
+    }
+
     static func read(_ data: Data, title: String) throws -> ReadingPackage {
         let data = Data(data)
         let directory = try Directory(data)
@@ -120,12 +134,12 @@ enum PIYOBook {
             _ = try MP3Decoder.validate(bytes)
             bySlot[track.id] = audio.insert(bytes)
         }
-        let points = try directory.slots.enumerated().map { index, slot in
-            guard let id = bySlot[slot] else { throw invalidBody }
-            return ReadingPackage.Point(oid: directory.firstOID + UInt32(index), tracks: [id])
+        let points = try directory.routes.map { route in
+            guard let id = bySlot[route.media] else { throw invalidBody }
+            return ReadingPackage.Point(oid: route.oid, tracks: [id])
         }
         return ReadingPackage(title: title, sourceFormat: directory.format, points: points, audio: audio.audio,
-            importNotes: ["小猴 \(directory.version) 正文含 \(directory.slots.count) 个点读码和 \(directory.tracks.count) 个 MP3 槽。", "原包的封面或选书动作未单独识别。"])
+            importNotes: ["小猴 \(directory.version) 正文含 \(points.count) 个点读码和 \(directory.tracks.count) 个 MP3 槽。", "原包的封面或选书动作未单独识别。"])
     }
 
     static func write(_ book: ReadingPackage, template: Data?, as target: ReadingPackage.Format) throws -> Data {
@@ -136,10 +150,21 @@ enum PIYOBook {
         }
         try book.validate()
         let points = book.points.sorted { $0.oid < $1.oid }
-        guard let first = points.first, let last = points.last, points.count <= 65_535,
-              UInt64(last.oid) - UInt64(first.oid) + 1 == UInt64(points.count),
-              points.allSatisfy({ $0.tracks.count == 1 }), book.coverOIDs.isEmpty else {
-            throw PenError.invalid("小猴模板写出需要连续的点读码、每点一段 MP3，封面应作为普通点位。")
+        guard let first = points.first, let last = points.last else {
+            throw PenError.invalid("没有可写入小猴模板的正文点读码。")
+        }
+        guard points.count <= 65_535 else {
+            throw PenError.invalid("当前有 \(points.count) 个点读码，超过小猴模板的 65535 个点位上限，请分册转换。")
+        }
+        if let point = points.first(where: { $0.tracks.count != 1 }) {
+            throw PenError.invalid("点读码 \(point.oid) 有 \(point.tracks.count) 段音频，小猴模板每个点位只支持一段 MP3。")
+        }
+        guard book.coverOIDs.isEmpty else {
+            throw PenError.invalid("小猴模板没有独立封面字段。若要将封面保留为普通点位，请启用允许降级。")
+        }
+        let span = Int(last.oid) - Int(first.oid) + 1
+        guard span <= maximumSpan else {
+            throw PenError.invalid("点读码 \(first.oid) 到 \(last.oid) 的跨度超过 100 万，请按小猴笔实测码值映射或分册转换。")
         }
         let trackIDs = Set(points.flatMap(\.tracks)).sorted()
         let mediaCount = mediaBase + trackIDs.count
@@ -160,10 +185,10 @@ enum PIYOBook {
             output.append(UInt8(truncatingIfNeeded: word))
             output.append(UInt8(truncatingIfNeeded: word >> 8))
         }
-        let pointerBytes = (points.count + 1) * 4
-        output.append(Data(repeating: 0, count: pointerBytes))
-        NODOpenBook.put(&output, 512, parameterSentinel)
-        try setPointer(0x1c, points.count - 1)
+        var blankTable = Data(capacity: (span + 1) * 4)
+        for _ in 0...span { blankTable.appendWord(parameterSentinel) }
+        output.append(blankTable)
+        try setPointer(0x1c, span - 1)
         try setPointer(0x194, Int(first.oid))
         try setPointer(0x198, Int(last.oid))
         for field in eventFields {
@@ -174,21 +199,21 @@ enum PIYOBook {
         append16(points.count)
         append16(0)
         for index in 1...points.count { output.appendWord(UInt32(index)) }
-        for (index, point) in points.enumerated() {
+        for point in points {
             guard let slot = byID[point.tracks[0]] else { throw invalidBody }
-            try setPointer(512 + (index + 1) * 4, output.count)
+            try setPointer(512 + (Int(point.oid - first.oid) + 1) * 4, output.count)
             append16(1)
             append16(slot)
         }
         let secondary = output.count
         try setPointer(0x190, secondary)
-        output.append(Data(repeating: 0, count: pointerBytes + points.count * 4))
-        NODOpenBook.put(&output, secondary, parameterSentinel)
-        for index in 1...points.count {
-            try setPointer(secondary + index * 4, secondary + pointerBytes + (index - 1) * 4)
+        output.append(blankTable)
+        for point in points {
+            try setPointer(secondary + (Int(point.oid - first.oid) + 1) * 4, output.count)
+            output.appendWord(0)
         }
         try setPointer(0x1a0, output.count)
-        for _ in 0...points.count { output.appendWord(parameterSentinel) }
+        output.append(blankTable)
         let mediaTable = output.count
         try setPointer(4, mediaTable)
         try setPointer(0xa0, mediaTable)

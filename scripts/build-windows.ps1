@@ -180,6 +180,32 @@ try {
     }
     [IO.File]::WriteAllText($manifest, ($book | ConvertTo-Json -Depth 5 -Compress), [Text.UTF8Encoding]::new($false))
     Invoke-Native $converter @('make-package', $manifest, $portable)
+
+    # Exercise the GUI's UTF-8 stdin queue and JSON Lines protocol with the bundled CLI.
+    $consoleEncoding = [Console]::OutputEncoding
+    $pipeEncoding = $OutputEncoding
+    try {
+        $OutputEncoding = [Text.UTF8Encoding]::new($false)
+        [Console]::OutputEncoding = $OutputEncoding
+        $queue = ConvertTo-Json -InputObject @($portable) -Compress
+        $preview = $queue | & $converter 'identify' '--paths-stdin' | Out-String | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0 -or $preview.identification.format -ne 'penpkg') {
+            throw 'The packaged converter could not identify the GUI input queue.'
+        }
+        $events = @($queue | & $converter 'convert-selected' 'dab-v3' $emptyBooks '--paths-stdin' |
+            ForEach-Object { $_ | ConvertFrom-Json })
+        if ($LASTEXITCODE -ne 0 -or $events.Count -lt 3 -or $events[0].kind -ne 'start' -or
+            $events.kind -notcontains 'success' -or $events[-1].kind -ne 'summary' -or
+            $events[-1].succeeded -ne 1 -or $events[-1].failed -ne 0 -or
+            -not (Test-Path -LiteralPath $events[-1].outputs[0] -PathType Leaf) -or
+            -not (Test-Path -LiteralPath $events[-1].logPath -PathType Leaf)) {
+            throw 'The packaged converter failed the GUI conversion and log check.'
+        }
+    } finally {
+        [Console]::OutputEncoding = $consoleEncoding
+        $OutputEncoding = $pipeEncoding
+    }
+
     $null = Invoke-Native $converter @('convert-as', $portable, 'dab-v3', $dab, '--source-format', 'penpkg')
     $summary = Invoke-Native $converter @('inspect-package', $dab, '--source-format', 'dab-v3') | Out-String | ConvertFrom-Json
     $bodyPoint = $summary.points | Where-Object oid -EQ 25001

@@ -155,6 +155,71 @@ extension BNLWriterTests {
         return try Data(contentsOf: template)
     }
 
+    func testLegacyWritersKeepBlankEdgesAndDistinctEqualMediaSlots() throws {
+        let template = try repairTargetTemplate()
+        let sourcePoints: [BNLWritePoint] = [
+            .init(code: 100_000, mediaIDs: []), .init(code: 100_001, mediaIDs: [2, 0, 2]),
+            .init(code: 100_003, mediaIDs: [0]), .init(code: 100_004, mediaIDs: [])
+        ]
+        let audio = Array(repeating: MP3TestFixture.tone, count: 3)
+        let data = try BNLWriter.build(header: header(), context: .v103, points: sourcePoints, audio: audio)
+        let bnl = try BNLBook(data: data, context: .v103)
+        let forward = try BNLToBNFConverter.convert(bnl, template: template)
+        XCTAssertEqual(forward.report.mediaCount, 3)
+        XCTAssertEqual(forward.report.mappedRouteCount, 4)
+        XCTAssertEqual(forward.report.emptySlotCount, 1)
+        XCTAssertEqual(forward.data, try BNFWriter.write(template: template, points: sourcePoints, audio: audio))
+
+        let bnf = try BNFBook(data: forward.data)
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let url = root.appendingPathComponent("[需解压使用]牛津阅读树拓展阅读 点读版升级套装 Level 1+ 36册/ORT_L1_The_Journey_P.bnl")
+        guard FileManager.default.fileExists(atPath: url.path) else { throw XCTSkip("Local audited template unavailable") }
+        let target = try BNLBook(data: Data(contentsOf: url), context: .v103)
+        let back = try BNFToBNLConverter.convert(bnf, template: target, systemControls: .omitWithReport)
+        XCTAssertEqual(back.report.routeCount, 5)
+        XCTAssertEqual(back.report.originalMediaIndices, [0, 2])
+        XCTAssertEqual(back.report.unreferencedMediaIndices, [1])
+        let restored = try BNLBook(data: back.data, context: .v103)
+        XCTAssertEqual(restored.routes.map(\.code), Array(100_000...100_004))
+        XCTAssertEqual(restored.routes.map(\.mediaIDs), [[], [1, 0, 1], [], [0], []])
+        XCTAssertTrue(restored.routes.allSatisfy { $0.index != nil })
+        XCTAssertEqual(restored.media.count, 2)
+    }
+
+    func testLegacyPackageCanBeSerializedWithoutEmptyPoints() throws {
+        let routes: [(UInt32, [Int])] = [(1, []), (2, [7, 3, 7]), (3, [3])]
+        let package = try IndexedAudioPackage(format: .bnl, routes: routes, mediaIDs: [7, 3],
+            bookID: 42, coverOIDs: [3]) { _ in MP3TestFixture.tone }
+        let model = try ReadingPackageConversion.read(ReadingPackageConversion.encode(package.book),
+            suffix: "penpkg", title: "test", sourceTemplate: nil)
+        XCTAssertEqual(model.bookID, 42)
+        XCTAssertEqual(model.coverOIDs, [3])
+        XCTAssertEqual(model.points, [.init(oid: 2, tracks: [1, 0, 1]), .init(oid: 3, tracks: [0])])
+        XCTAssertEqual(model.audio, [MP3TestFixture.tone, MP3TestFixture.tone])
+        XCTAssertEqual(package.originalMediaIDs, [3, 7])
+        XCTAssertThrowsError(try IndexedAudioPackage(format: .bnl, routes: routes, mediaIDs: [3]) { _ in MP3TestFixture.tone })
+        XCTAssertThrowsError(try IndexedAudioPackage(format: .bnl, routes: routes, mediaIDs: [7, 3]) { _ in Data([0]) })
+    }
+
+    func testOpenNODKeepsSourceIDsWhenCompactingSparseMedia() throws {
+        let tone = MP3TestFixture.tone
+        let cover = try XCTUnwrap(MP3Structure.join(tone, tone))
+        let raw = try BNLWriter.build(header: header(), context: .v103,
+            points: [.init(code: 101, mediaIDs: [1]), .init(code: 103, mediaIDs: [3])],
+            audio: [tone, tone, tone, cover])
+        let input = try BNLBook(data: raw, context: .v103)
+        let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".nod")
+        defer { try? FileManager.default.removeItem(at: output) }
+        let report = try input.convertToOpenNOD(coverCode: 103, bookID: 77, to: output)
+        XCTAssertEqual(report.media.map(\.id), [1, 3])
+        XCTAssertEqual(report.routes.map(\.mediaID), [1, 3])
+        XCTAssertEqual(report.skippedEmptyRoutes, 1)
+        let nod = try NODOpenBook(data: Data(contentsOf: output))
+        XCTAssertEqual(nod.coverCodes, [103])
+        XCTAssertEqual(nod.coverAudio, cover)
+        XCTAssertEqual(nod.routes, [.init(code: 101, audio: tone)])
+    }
+
     func testSameBookRepairsUniqueFragmentAndPreservesDonorAndRoutes() throws {
         let (source, donor) = try truncatedBook(damageOneByte: false)
         let result = try BNLToBNFConverter.convert(source, template: repairTargetTemplate())

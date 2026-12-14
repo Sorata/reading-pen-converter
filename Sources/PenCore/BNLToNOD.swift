@@ -44,10 +44,11 @@ extension BNLBook {
         guard nonempty.allSatisfy({ $0.mediaIDs.count == 1 }) else {
             throw PenError.invalid("BNL 含多音轨点读码，当前转换无法完整保留其播放行为。")
         }
-        var audio: [Int: Data] = [:]
+        let byID = Dictionary(uniqueKeysWithValues: media.map { ($0.id, $0) })
         var exported: [BNLToNODMedia] = []
-        for id in Set(nonempty.map { $0.mediaIDs[0] }).sorted() {
-            guard let track = media.first(where: { $0.id == id }) else {
+        let package = try IndexedAudioPackage(format: .bnl, routes: nonempty.lazy.map { ($0.code, $0.mediaIDs) },
+            mediaIDs: Set(nonempty.flatMap(\.mediaIDs)), bookID: bookID, coverOIDs: [coverCode]) { id in
+            guard let track = byID[id] else {
                 throw PenError.invalid("点读码引用了不存在的媒体 \(id)。")
             }
             let allocated = try allocatedAudio(track)
@@ -55,23 +56,22 @@ extension BNLBook {
                 throw PenError.invalid("引用的 BNL 媒体 \(id) 不是完整 MP3，无法转换。")
             }
             let clip = Data(allocated.prefix(bounds.contentEnd))
-            _ = try MP3Decoder.validate(clip)
-            audio[id] = clip
             exported.append(BNLToNODMedia(id: id, bytes: clip.count, sha256: clip.sha256,
                 mp3Frames: bounds.frames, zeroPaddingRemoved: bounds.padding))
+            return clip
         }
-        // All lookups below are guaranteed by the validated media-ID set above.
-        let coverAudio = audio[cover.mediaIDs[0]]!
-        let regular = nonempty.filter { $0.code != coverCode }.map { NODRoute(code: $0.code, audio: audio[$0.mediaIDs[0]]!) }
-        let date = DateFormatter()
-        date.locale = Locale(identifier: "en_US_POSIX")
-        date.calendar = Calendar(identifier: .gregorian)
-        date.dateFormat = "yyyyMMddHHmmss"
-        let time = date.string(from: Date())
-        var random = SystemRandomNumberGenerator()
-        let secret = Data((0..<64).map { _ in UInt8.random(in: .min ... .max, using: &random) })
-        let parameters = NODOpenParameters(bookID: bookID, userID: "local", bookTime: time, secret64: secret)
-        let output = try NODOpenBook.build(routes: regular, coverAudio: coverAudio, coverCodes: [coverCode], parameters: parameters)
+        let model = package.book
+        guard let id = model.bookID, let coverOID = model.coverOIDs.first,
+              let coverTrack = model.points.first(where: { $0.oid == coverOID })?.tracks.first else {
+            throw PenError.invalid("中间包缺少开放 NOD 所需的书号或封面音频。")
+        }
+        let coverAudio = model.audio[coverTrack]
+        let regular = model.points.filter { $0.oid != coverOID }.map {
+            NODRoute(code: $0.oid, audio: model.audio[$0.tracks[0]])
+        }
+        let time = ReadingPackageConversion.date("yyyyMMddHHmmss")
+        let parameters = NODOpenParameters(bookID: id, userID: "local", bookTime: time, secret64: NODOpenBook.random(64))
+        let output = try NODOpenBook.build(routes: regular, coverAudio: coverAudio, coverCodes: model.coverOIDs, parameters: parameters)
         let verified = try NODOpenBook(data: output)
         guard verified.bookID == bookID, verified.userID == "local", verified.bookTime == time, verified.extInfo == parameters.extInfo,
               verified.coverCodes == [coverCode], verified.coverAudio.sha256 == coverAudio.sha256,
@@ -92,7 +92,7 @@ extension BNLBook {
         var receipts: [BNLToNODRoute] = []
         for route in nonempty {
             let id = route.mediaIDs[0]
-            let hash = hashes[id]!
+            guard let hash = hashes[id] else { throw PenError.invalid("原 BNL 媒体 \(id) 缺少校验记录。") }
             guard expected.updateValue(hash, forKey: route.code) == nil else {
                 throw PenError.invalid("原 BNL 出现重复点读码。")
             }

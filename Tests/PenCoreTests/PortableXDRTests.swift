@@ -166,6 +166,7 @@ final class PortableXDRTests: XCTestCase {
         XCTAssertEqual(report.trackCount, 2)
         XCTAssertTrue(report.changes.contains { $0.contains("封面码") })
 
+        XCTAssertEqual(try PackageIdentification.inspect(target).format, .unb)
         let result = try ReadingPackageConversion.read(target, as: .unb)
         var expected = try original.remapping(options.oidMap)
         expected.coverOIDs = []
@@ -285,6 +286,7 @@ final class PortableXDRTests: XCTestCase {
             XCTAssertTrue(report.changes.contains { $0.contains("无重编码拼接 1") })
             XCTAssertTrue(report.changes.contains { $0.contains("两槽写入同一段") })
 
+            XCTAssertEqual(try PackageIdentification.inspect(output).format, target)
             let rebuilt = try Data(contentsOf: output)
             XCTAssertEqual(rebuilt.prefix(0xc8), native.prefix(0xc8))
             XCTAssertEqual(rebuilt.suffix(8200), native.suffix(8200))

@@ -1,12 +1,10 @@
 using System;
-using System.ComponentModel;
 using System.Collections.Generic;
-using System.Linq;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
-using System.Text;
-using System.Text.Json;
+using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
@@ -15,159 +13,248 @@ namespace ReadingPenConverter;
 internal static class Program
 {
     [STAThread]
-    private static void Main()
+    private static void Main(string[] paths)
     {
         ApplicationConfiguration.Initialize();
-        Application.Run(new MainWindow());
-    }
-
-    internal static void OpenFolder(Form owner, string? path)
-    {
-        if (path is null) return;
-        try
-        {
-            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true })?.Dispose();
-        }
-        catch (Win32Exception error)
-        {
-            MessageBox.Show(owner, error.Message, owner.Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-        }
+        Application.Run(new MainWindow(paths));
     }
 }
 
 internal sealed class MainWindow : Form
 {
-    private readonly Button crossBrandButton = ActionButton("跨品牌转换…");
-    private readonly Button pickButton = ActionButton("选择 BNF、BNL…");
-    private readonly Button folderButton = ActionButton("选择文件夹…");
-    private readonly Button showOutputButton = ActionButton("打开输出文件夹");
-    private readonly Button skippedButton = ActionButton("查看跳过详情");
-    private readonly Panel dropPanel = new()
+    private readonly Button pickFiles = ButtonFor("添加点读包…");
+    private readonly Button pickFolder = ButtonFor("添加文件夹…");
+    private readonly Button remove = ButtonFor("移除选中");
+    private readonly Button clear = ButtonFor("清空");
+    private readonly Button advanced = ButtonFor("转换选项…");
+    private readonly Button browse = ButtonFor("选择目录…");
+    private readonly Button pickTemplate = ButtonFor("选择模板…");
+    private readonly Button openOutput = ButtonFor("打开输出目录");
+    private readonly Button start = ButtonFor("开始转换");
+    private readonly Label templateTitle = Caption("目标模板");
+    private readonly TextBox template = PathField("请选择模板");
+    private readonly TextBox destination = PathField("请选择转换结果和日志的存放目录");
+    private readonly ComboBox target = new()
     {
-        Dock = DockStyle.Fill,
-        Margin = new Padding(0, 0, 0, 12),
-        BorderStyle = BorderStyle.FixedSingle,
-        BackColor = SystemColors.Window,
-        ForeColor = SystemColors.WindowText,
+        Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "目标格式",
+    };
+    private readonly Label empty = new()
+    {
+        Text = "将点读包或文件夹拖到这里\n\n自动识别机型和版本，支持同时添加多个文件",
+        Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter, BackColor = SystemColors.Window,
+        ForeColor = SystemColors.WindowText, BorderStyle = BorderStyle.FixedSingle,
+    };
+    private readonly ListView books = new()
+    {
+        Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, HideSelection = false,
+        ShowItemToolTips = true, AccessibleName = "点读包和识别结果", Visible = false,
+    };
+    private readonly TextBox log = new()
+    {
+        Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill,
+        BackColor = SystemColors.Window, AccessibleName = "转换日志", MaxLength = 0,
+    };
+    private readonly ProgressBar progress = new()
+    {
+        Dock = DockStyle.Fill, AccessibleName = "转换进度", Height = 12, Visible = false,
     };
     private readonly Label status = new()
     {
-        Dock = DockStyle.Fill,
-        AutoSize = true,
-        Margin = new Padding(0, 8, 0, 0),
-        AccessibleName = "转换状态",
+        Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true,
+        AccessibleName = "转换结果", UseMnemonic = false,
     };
-
+    private readonly TableLayoutPanel settings = new()
+    {
+        AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Top,
+        ColumnCount = 3, RowCount = 3, Margin = new Padding(0, 8, 0, 6),
+    };
+    private readonly Dictionary<string, ListViewItem> rows = new(StringComparer.OrdinalIgnoreCase);
+    private ConversionOptions options = new();
     private bool busy;
-    private string? outputFolder;
-    private string skippedDetails = "";
+    private bool finished;
+    private TargetFormat Target => (TargetFormat)target.SelectedItem!;
+    private IEnumerable<SourceFile> Sources => rows.Values.Select(row => (SourceFile)row.Tag!);
 
-    public MainWindow()
+    public MainWindow(string[] paths)
     {
         SuspendLayout();
         Text = "点读包转换";
         Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         AutoScaleDimensions = new SizeF(96, 96);
         AutoScaleMode = AutoScaleMode.Dpi;
-        ClientSize = new Size(530, 300);
-        MinimumSize = new Size(485, 305);
+        ClientSize = new Size(830, 585);
+        MinimumSize = new Size(640, 490);
         StartPosition = FormStartPosition.CenterScreen;
-        var dropPrompt = new Label
-        {
-            Text = "将点读包或文件夹拖到这里\n\nBNF、BNL 可批量转换，其他格式请一次拖入一本。",
-            Dock = DockStyle.Fill,
-            Padding = new Padding(12),
-            TextAlign = ContentAlignment.MiddleCenter,
-        };
-        dropPanel.Controls.Add(dropPrompt);
+        KeyPreview = true;
 
+        foreach (string name in new[] { "点读包", "机型", "格式和版本", "识别信息", "状态" })
+            books.Columns.Add(name);
+        books.Resize += (_, _) => SizeColumns();
+        books.SelectedIndexChanged += (_, _) => remove.Enabled = !busy && books.SelectedItems.Count > 0;
+        books.KeyDown += (_, e) =>
+        {
+            if (busy) return;
+            if (e.KeyCode == Keys.Delete) RemoveSelected();
+            if (e.Control && e.KeyCode == Keys.A)
+            {
+                foreach (ListViewItem row in books.Items) row.Selected = true;
+                e.SuppressKeyPress = true;
+            }
+        };
+        var queue = new Panel { Dock = DockStyle.Fill };
+        queue.Controls.AddRange([books, empty]);
+        target.Items.AddRange(TargetFormat.Choices);
+        target.SelectedIndex = 0;
+        settings.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        settings.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        settings.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        void Setting(int index, Label label, Control field, Button action)
+        {
+            settings.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            field.AccessibleName = label.Text;
+            settings.Controls.Add(label, 0, index);
+            settings.Controls.Add(field, 1, index);
+            settings.Controls.Add(action, 2, index);
+        }
+        Setting(0, Caption("目标格式"), target, advanced);
+        Setting(1, templateTitle, template, pickTemplate);
+        Setting(2, Caption("存放目录"), destination, browse);
+
+        var footer = new TableLayoutPanel
+        {
+            AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Top, ColumnCount = 3, Margin = Padding.Empty,
+        };
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        footer.Controls.Add(status, 0, 0);
+        footer.Controls.Add(openOutput, 1, 0);
+        footer.Controls.Add(start, 2, 0);
+        var toolbar = new FlowLayoutPanel
+        {
+            AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Top, Margin = Padding.Empty,
+        };
+        toolbar.Controls.AddRange([pickFiles, pickFolder, remove, clear]);
         var layout = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill,
-            ColumnCount = 1,
-            RowCount = 4,
-            Padding = new Padding(20),
+            Dock = DockStyle.Fill, Padding = new Padding(14), ColumnCount = 1, RowCount = 7,
         };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        for (int row = 1; row < layout.RowCount; row++)
-            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.Controls.Add(dropPanel, 0, 0);
-        layout.Controls.Add(ButtonRow(crossBrandButton, pickButton, folderButton), 0, 1);
-        layout.Controls.Add(status, 0, 2);
-        layout.Controls.Add(ButtonRow(showOutputButton, skippedButton), 0, 3);
-        Controls.Add(layout);
-        AcceptButton = crossBrandButton;
-
-        ClearResult();
-        crossBrandButton.Click += (_, _) => OpenCrossBrand();
-        pickButton.Click += ChoosePackage;
-        folderButton.Click += async (_, _) =>
-        {
-            using var open = new FolderBrowserDialog
+        for (int row = 0; row < layout.RowCount; row++)
+            layout.RowStyles.Add(row switch
             {
-                Description = "选择要批量转换的文件夹，结果会保存到各原文件旁",
-                UseDescriptionForTitle = true,
-                ShowNewFolderButton = false,
-            };
-            if (open.ShowDialog(this) == DialogResult.OK)
-                await ConvertAsync([open.SelectedPath]);
-        };
-        showOutputButton.Click += (_, _) => Program.OpenFolder(this, outputFolder);
-        skippedButton.Click += (_, _) => ShowError(skippedDetails);
-        FormClosing += (_, args) => { if (busy && args.CloseReason == CloseReason.UserClosing) args.Cancel = true; };
-        EnableDrop(this);
-        ResumeLayout(true);
-    }
+                1 => new RowStyle(SizeType.Percent, 60),
+                4 => new RowStyle(SizeType.Percent, 40),
+                _ => new RowStyle(SizeType.AutoSize),
+            });
+        layout.Controls.Add(toolbar, 0, 0);
+        layout.Controls.Add(queue, 0, 1);
+        layout.Controls.Add(settings, 0, 2);
+        layout.Controls.Add(Caption("转换日志"), 0, 3);
+        layout.Controls.Add(log, 0, 4);
+        layout.Controls.Add(progress, 0, 5);
+        layout.Controls.Add(footer, 0, 6);
+        Controls.Add(layout);
 
-    private static Button ActionButton(string text) => new()
-    {
-        Text = text,
-        AutoSize = true,
-        Padding = new Padding(6, 3, 6, 3),
-        UseVisualStyleBackColor = true,
-        Margin = new Padding(0, 2, 6, 2),
-    };
-
-    private static FlowLayoutPanel ButtonRow(params Button[] buttons)
-    {
-        var row = new FlowLayoutPanel
+        pickFiles.Click += async (_, _) => await ChooseFilesAsync();
+        pickFolder.Click += async (_, _) =>
         {
-            Dock = DockStyle.Fill,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Margin = Padding.Empty,
+            string? path = ChooseFolder("选择包含点读包的文件夹", false);
+            if (path != null) await IdentifyAsync([path]);
         };
-        row.Controls.AddRange(buttons);
-        return row;
+        remove.Click += (_, _) => RemoveSelected();
+        clear.Click += (_, _) =>
+        {
+            rows.Clear();
+            books.Items.Clear();
+            ResetSelection();
+        };
+        target.SelectedIndexChanged += (_, _) =>
+        {
+            options = new();
+            ResetResult();
+        };
+        browse.Click += (_, _) =>
+        {
+            if (ChooseFolder("选择转换结果和日志的存放目录", true) is not { } path) return;
+            destination.Text = path;
+            ResetResult();
+        };
+        pickTemplate.Click += (_, _) =>
+        {
+            using var dialog = new OpenFileDialog { Title = "选择" + Target.TemplateTitle, Filter = Target.TemplateFilter };
+            if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            options = options with { Template = dialog.FileName };
+            ResetResult();
+        };
+        advanced.Click += (_, _) =>
+        {
+            using var dialog = new CrossBrandDialog(Target, options, Sources.Any(s => s.Identification?.Format == "gmv"), rows.Count);
+            if (dialog.ShowDialog(this) != DialogResult.OK || dialog.Options == options) return;
+            options = dialog.Options;
+            ResetResult();
+        };
+        start.Click += async (_, _) => await ConvertAsync();
+        openOutput.Click += (_, _) => ShowOutputFolder();
+        KeyDown += async (_, e) =>
+        {
+            if (busy || !e.Control || e.KeyCode != Keys.O) return;
+            e.SuppressKeyPress = true;
+            await ChooseFilesAsync();
+        };
+        FormClosing += (_, e) => { if (busy && e.CloseReason == CloseReason.UserClosing) e.Cancel = true; };
+        EnableDrop(this);
+        RefreshFields();
+        ResumeLayout(true);
+        Shown += async (_, _) => { if (paths.Length > 0) await IdentifyAsync(paths); };
     }
 
-    private void OpenCrossBrand(string? sourcePath = null)
+    private static Button ButtonFor(string title) => new()
     {
-        if (busy) return;
-        using var dialog = new CrossBrandDialog(RunConverterAsync, sourcePath);
-        dialog.ShowDialog(this);
+        Text = title, AutoSize = true, Padding = new Padding(6, 3, 6, 3), UseVisualStyleBackColor = true,
+    };
+    private static Label Caption(string title) => new() { AutoSize = true, Text = title, Anchor = AnchorStyles.Left };
+    private static TextBox PathField(string placeholder) =>
+        new() { Dock = DockStyle.Fill, ReadOnly = true, PlaceholderText = placeholder };
+
+    private void SizeColumns()
+    {
+        int width = books.ClientSize.Width - SystemInformation.VerticalScrollBarWidth;
+        int D(int px) => LogicalToDeviceUnits(px);
+        books.Columns[1].Width = D(94);
+        books.Columns[2].Width = D(154);
+        books.Columns[4].Width = D(86);
+        int flexible = width - D(334);
+        books.Columns[0].Width = Math.Max(D(128), flexible / 2);
+        books.Columns[3].Width = Math.Max(D(142), flexible - books.Columns[0].Width);
     }
 
-    private void ClearResult()
+    private async Task ChooseFilesAsync()
     {
-        outputFolder = null;
-        skippedDetails = "";
-        status.Text = "";
-        showOutputButton.Visible = skippedButton.Visible = false;
+        using var dialog = new OpenFileDialog { Title = "选择点读包", Filter = TargetFormat.InputFilter, Multiselect = true };
+        if (dialog.ShowDialog(this) == DialogResult.OK) await IdentifyAsync(dialog.FileNames);
     }
 
-    private void SetBusy(bool value)
+    private string? ChooseFolder(string title, bool canCreate)
     {
-        busy = value;
-        crossBrandButton.Enabled = pickButton.Enabled = folderButton.Enabled = !value;
-        showOutputButton.Enabled = skippedButton.Enabled = !value;
+        using var dialog = new FolderBrowserDialog
+        {
+            Description = title, UseDescriptionForTitle = true, ShowNewFolderButton = canCreate,
+        };
+        return dialog.ShowDialog(this) == DialogResult.OK ? dialog.SelectedPath : null;
     }
 
-    private void HighlightDrop(bool highlighted)
+    private void ShowOutputFolder()
     {
-        dropPanel.BackColor = highlighted ? SystemColors.Highlight : SystemColors.Window;
-        dropPanel.ForeColor = highlighted ? SystemColors.HighlightText : SystemColors.WindowText;
+        try
+        {
+            if (!Directory.Exists(destination.Text)) throw new DirectoryNotFoundException("存放目录已不存在。");
+            Process.Start(new ProcessStartInfo(destination.Text) { UseShellExecute = true })?.Dispose();
+        }
+        catch (Exception error) when (error is Win32Exception or IOException or InvalidOperationException)
+        {
+            AppendLog(error.Message);
+        }
     }
 
     private void EnableDrop(Control control)
@@ -175,277 +262,226 @@ internal sealed class MainWindow : Form
         control.AllowDrop = true;
         control.DragEnter += (_, e) =>
         {
-            bool accepted = !busy && e.AllowedEffect.HasFlag(DragDropEffects.Copy) && DroppedPackages(e) is not null;
+            bool accepted = !busy && e.AllowedEffect.HasFlag(DragDropEffects.Copy) && e.Data?.GetDataPresent(DataFormats.FileDrop) == true;
             e.Effect = accepted ? DragDropEffects.Copy : DragDropEffects.None;
-            HighlightDrop(accepted);
+            Highlight(accepted);
         };
-        control.DragLeave += (_, _) => HighlightDrop(false);
+        control.DragLeave += (_, _) => Highlight(false);
         control.DragDrop += async (_, e) =>
         {
-            HighlightDrop(false);
-            if (busy || DroppedPackages(e) is not { } paths) return;
-            if (paths.Length == 1 && !Directory.Exists(paths[0]) && !IsBatchPackage(paths[0]))
-                BeginInvoke((Action)(() => OpenCrossBrand(paths[0])));
-            else
-                await ConvertAsync(paths);
+            Highlight(false);
+            if (!busy && e.Data?.GetData(DataFormats.FileDrop) is string[] paths) await IdentifyAsync(paths);
         };
-        foreach (Control child in control.Controls)
-            EnableDrop(child);
+        foreach (Control child in control.Controls) EnableDrop(child);
     }
 
-    private static string[]? DroppedPackages(DragEventArgs e)
+    private void Highlight(bool active)
     {
-        if (e.Data?.GetData(DataFormats.FileDrop) is not string[] { Length: > 0 } paths)
-            return null;
-        if (paths.Length == 1 && CrossBrandDialog.SupportsFile(paths[0]))
-            return paths;
-        if (paths.Any(Directory.Exists)) return paths;
-        // Keep ignoring unrelated files in a batch, but never discard a selected book.
-        var books = paths.Where(CrossBrandDialog.SupportsFile).ToArray();
-        return books.Length > 0 && books.All(IsBatchPackage) ? books : null;
+        empty.BackColor = books.BackColor = active ? SystemColors.Highlight : SystemColors.Window;
+        empty.ForeColor = books.ForeColor = active ? SystemColors.HighlightText : SystemColors.WindowText;
     }
 
-    private static bool IsBatchPackage(string path) =>
-        Path.GetExtension(path).ToLowerInvariant() is ".bnf" or ".bnl";
-
-    private async void ChoosePackage(object? sender, EventArgs e)
+    private void RemoveSelected()
     {
-        if (busy)
-            return;
-
-        using var open = new OpenFileDialog
+        if (books.SelectedItems.Count == 0) return;
+        foreach (var row in books.SelectedItems.Cast<ListViewItem>().ToArray())
         {
-            Title = "选择点读包",
-            Filter = "点读包 (*.bnf;*.bnl)|*.bnf;*.bnl",
-            CheckFileExists = true,
-            Multiselect = true,
-        };
-        if (open.ShowDialog(this) == DialogResult.OK)
-            await ConvertAsync(open.FileNames);
-    }
-
-    private static async Task<string> TargetFormatAsync(string source)
-    {
-        if (Path.GetExtension(source).Equals(".bnf", StringComparison.OrdinalIgnoreCase))
-            return "bnl";
-        string format = (await RunConverterAsync(["convert-kind", source])).Trim();
-        return format is "bnf" or "nob" ? format : throw new IOException("无法识别目标格式。");
-    }
-
-    private async Task ConvertAsync(string[] paths)
-    {
-        if (busy || paths.Length == 0)
-            return;
-        var sources = paths.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        string? sourceFolder = sources.FirstOrDefault(Directory.Exists);
-        if (sourceFolder is not null)
-        {
-            await ConvertFoldersAsync(sources, sourceFolder);
-            return;
+            rows.Remove(((SourceFile)row.Tag!).Path);
+            books.Items.Remove(row);
         }
-        sources = sources.Where(IsBatchPackage).ToArray();
-        if (sources.Length == 0)
-            return;
-        bool batch = sources.Length > 1;
-        string? singleOutput = null;
-        SetBusy(true);
-        var failures = new List<string>();
+        if (rows.Count == 0) ResetSelection();
+        else
+        {
+            if (!Sources.Any(s => s.Identification?.Format == "gmv"))
+                options = options with { SourceTemplate = "" };
+            ResetResult();
+            ShowIdentificationNotes();
+        }
+    }
+
+    private void ResetSelection()
+    {
+        options = new();
+        destination.Clear();
+        target.SelectedIndex = 0;
+        ResetResult();
+        ShowIdentificationNotes();
+    }
+
+    private void ShowIdentificationNotes()
+    {
+        log.Clear();
+        foreach (var file in Sources.Where(s => s.Identification == null))
+            AppendLog($"{Path.GetFileName(file.Path)} · {file.Error}");
+        if (Sources.Any(s => s.Identification?.RequiresGameExport == true))
+            AppendLog("若要保留支持的游戏与听写，请选择「小蝌蚪 A8S 保留游戏与听写 NOB」。");
+    }
+
+    private void ResetResult()
+    {
+        if (finished)
+        {
+            foreach (var row in rows.Values)
+            {
+                var source = (SourceFile)row.Tag!;
+                row.SubItems[4].Text = source.Identification == null ? "识别失败" : "已识别";
+                row.ToolTipText = source.Path + Environment.NewLine + row.SubItems[3].Text;
+            }
+            ShowIdentificationNotes();
+        }
+        finished = false;
+        RefreshFields();
+    }
+
+    private void RefreshFields()
+    {
+        bool hasSource = Sources.Any(s => s.Identification != null);
+        bool selected = Target.ID.Length > 0;
+        bool required = selected && Target.NeedsTemplate(Sources);
+        books.Visible = rows.Count > 0;
+        empty.Visible = rows.Count == 0;
+        pickFiles.Enabled = pickFolder.Enabled = !busy;
+        clear.Enabled = !busy && rows.Count > 0;
+        remove.Enabled = !busy && books.SelectedItems.Count > 0;
+        settings.Enabled = !busy && hasSource;
+        templateTitle.Text = template.AccessibleName = Target.TemplateTitle;
+        templateTitle.Visible = template.Visible = pickTemplate.Visible = required;
+        template.Text = options.Template;
+        advanced.Enabled = selected && !Target.IsGame;
+        advanced.Text = options == new ConversionOptions() ? "转换选项…" : "选项已设置…";
+        openOutput.Visible = !busy && finished && Directory.Exists(destination.Text);
+        progress.Visible = busy;
+        start.Enabled = !busy && hasSource && selected && destination.TextLength > 0 &&
+            (!required || options.Template.Length > 0);
+        if (busy || finished) return;
+        status.Text = rows.Count == 0 ? "请添加点读包或文件夹"
+            : !hasSource ? "未识别到可转换的点读包"
+            : !selected ? $"已识别 {Sources.Count(s => s.Identification != null)} / {rows.Count} 个，请选择目标格式"
+            : required && options.Template.Length == 0 ? "请选择" + Target.TemplateTitle
+            : destination.TextLength == 0 ? "请选择存放目录"
+            : $"准备转换 {rows.Count} 个文件";
+    }
+
+    private void AppendLog(string message)
+    {
+        // The converter persists the complete log. Bound the size of the live text box for large folders.
+        if (log.TextLength > 120000)
+        {
+            log.Select(0, log.TextLength - 80000);
+            log.SelectedText = "";
+        }
+        log.AppendText(message + Environment.NewLine);
+        log.SelectionStart = log.TextLength;
+        log.ScrollToCaret();
+    }
+
+    private async Task IdentifyAsync(string[] paths)
+    {
+        if (busy || paths.Length == 0) return;
+        string priorStatus = status.Text;
+        busy = true;
+        progress.Style = ProgressBarStyle.Marquee;
+        status.Text = "正在识别机型和版本…";
+        RefreshFields();
         try
         {
-            string? singleFormat = batch ? null : await TargetFormatAsync(sources[0]);
-            string folder;
-            if (batch || singleFormat == "nob")
+            SourceFile[] identified = await ConverterClient.IdentifyAsync(paths);
+            if (identified.Length == 0)
             {
-                using var chooser = new FolderBrowserDialog
-                {
-                    Description = batch ? $"为这 {sources.Length} 个点读包选择输出文件夹" : "选择 A8S 点读包的保存文件夹",
-                    UseDescriptionForTitle = true,
-                };
-                if (chooser.ShowDialog(this) != DialogResult.OK)
-                    return;
-                folder = chooser.SelectedPath;
+                AppendLog("未找到支持的点读包。");
+                return;
             }
-            else
+            books.BeginUpdate();
+            try
             {
-                singleOutput = ChooseDestination(sources[0], singleFormat!);
-                if (singleOutput is null)
-                    return;
-                folder = Path.GetDirectoryName(singleOutput)!;
-            }
-            ClearResult();
-            for (int index = 0; index < sources.Length; index++)
-            {
-                string source = sources[index];
-                status.Text = $"正在转换 {index + 1}/{sources.Length} · {Path.GetFileName(source)}";
-                try
+                foreach (var source in identified)
                 {
-                    string format = singleFormat ?? await TargetFormatAsync(source);
-                    if (format == "nob")
-                        await RunConverterAsync(["convert-bnl-to-a8s", source, folder]);
-                    else
-                        await ConvertFileAsync(source, singleOutput ?? BatchDestination(folder, source, format), format);
-                }
-                catch (Exception error) when (error is Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException)
-                {
-                    failures.Add($"{Path.GetFileName(source)} · {error.Message}");
+                    if (!rows.TryGetValue(source.Path, out var row))
+                    {
+                        row = new ListViewItem([Path.GetFileName(source.Path), "", "", "", ""]);
+                        rows.Add(source.Path, row);
+                        books.Items.Add(row);
+                    }
+                    var info = source.Identification;
+                    row.Tag = source;
+                    row.SubItems[1].Text = info?.Device ?? "未识别";
+                    row.SubItems[2].Text = info?.Version ?? "—";
+                    row.SubItems[3].Text = info?.Detail ?? source.Error ?? "无法识别点读包";
+                    row.SubItems[4].Text = info == null ? "识别失败" : "已识别";
+                    row.ToolTipText = source.Path + Environment.NewLine + row.SubItems[3].Text;
                 }
             }
-            int converted = sources.Length - failures.Count;
-            if (converted > 0)
-            {
-                outputFolder = folder;
-                showOutputButton.Text = "打开输出文件夹";
-                showOutputButton.Visible = true;
-            }
-            status.Text = batch ? $"已转换 {converted} 个 · 失败 {failures.Count} 个"
-                : converted == 0 ? "转换失败"
-                : singleFormat == "nob" ? "A8S 点读包已生成" : $"已保存 {Path.GetFileName(singleOutput)}";
-            if (failures.Count > 0)
-            {
-                skippedDetails = string.Join(Environment.NewLine, failures);
-                skippedButton.Text = "查看失败详情";
-                skippedButton.Visible = batch;
-                if (!batch) ShowError(skippedDetails);
-            }
+            finally { books.EndUpdate(); }
+            ResetSelection();
         }
-        catch (Exception error) when (error is Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException)
+        catch (Exception error)
         {
-            ClearResult();
-            status.Text = "转换失败";
-            ShowError(error.Message);
+            AppendLog("识别未完成。" + error.Message);
         }
         finally
         {
-            SetBusy(false);
+            busy = false;
+            if (finished) status.Text = priorStatus;
+            RefreshFields();
         }
     }
 
-    private async Task ConvertFoldersAsync(string[] sources, string sourceFolder)
+    // This method has a single entry point: the user's explicit Start action.
+    private async Task ConvertAsync()
     {
-        SetBusy(true);
-        ClearResult();
-        skippedButton.Text = "查看跳过详情";
-        status.Text = "正在扫描并转换文件夹…";
+        if (busy || !start.Enabled) return;
+        var paths = Sources.Select(s => s.Path).ToArray();
+        var arguments = options.Arguments(Target, destination.Text);
+        busy = true;
+        finished = false;
+        progress.Style = ProgressBarStyle.Continuous;
+        progress.Value = 0;
+        progress.Maximum = paths.Length;
+        log.Clear();
+        status.Text = $"正在转换 {paths.Length} 个文件…";
+        foreach (var row in rows.Values) row.SubItems[4].Text = "等待中";
+        RefreshFields();
         try
         {
-            var arguments = new[] { "convert-folder", Path.Combine(AppContext.BaseDirectory, "Resources") };
-            var response = await RunConverterAsync(arguments.Concat(sources));
-            using var json = JsonDocument.Parse(response);
-            var report = json.RootElement;
-            int converted = report.GetProperty("converted").GetInt32();
-            int alreadyConverted = report.GetProperty("alreadyConverted").GetInt32();
-            var skipped = report.GetProperty("skipped").EnumerateArray().Select(issue =>
-                $"{Path.GetRelativePath(sourceFolder, issue.GetProperty("path").GetString()!)} · {issue.GetProperty("reason").GetString()}"
-            ).ToArray();
-            status.Text = converted == 0 && skipped.Length == 0 && alreadyConverted == 0
-                ? "文件夹里没有 BNF 或 BNL 点读包。"
-                : $"已转换 {converted} 个 · 跳过 {skipped.Length} 个"
-                    + (alreadyConverted == 0 ? "" : $" · 已有结果 {alreadyConverted} 个");
-            outputFolder = sourceFolder;
-            showOutputButton.Text = "打开原文件夹";
-            showOutputButton.Visible = true;
-            skippedDetails = string.Join(Environment.NewLine, skipped);
-            skippedButton.Visible = skipped.Length > 0;
+            var result = await ConverterClient.ConvertAsync(arguments, paths, HandleEvent);
+            status.Text = $"转换结束 · 成功 {result.Succeeded} 个 · 失败 {result.Failed} 个";
+            if (result.Isolated)
+            {
+                const string reminder = "码段重叠的包请分开安装";
+                status.Text += " · " + reminder;
+                if (!result.Message.Contains(reminder)) AppendLog(reminder);
+            }
+            if (!string.IsNullOrEmpty(result.LogPath)) AppendLog("日志文件 · " + result.LogPath);
         }
-        catch (Exception error) when (error is Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception error)
         {
-            status.Text = "文件夹转换未完成";
-            skippedButton.Text = "查看失败详情";
-            skippedDetails = error.Message;
-            skippedButton.Visible = true;
+            status.Text = "转换未完成，请查看日志。";
+            AppendLog(error.Message);
         }
         finally
         {
-            SetBusy(false);
+            foreach (var row in rows.Values)
+                if (row.SubItems[4].Text is "等待中" or "转换中") row.SubItems[4].Text = "未完成";
+            busy = false;
+            finished = true;
+            RefreshFields();
         }
     }
 
-    private static string BatchDestination(string folder, string source, string ext)
+    private void HandleEvent(ConversionEvent entry)
     {
-        string stem = Path.GetFileNameWithoutExtension(source) + "-音频版";
-        for (int number = 1; ; number++)
+        AppendLog(entry.Message);
+        progress.Value = Math.Clamp(entry.Succeeded + entry.Failed, 0, progress.Maximum);
+        if (entry.Kind == "summary") return;
+        status.Text = $"正在转换 {entry.Index} / {entry.Total} · 成功 {entry.Succeeded} 个 · 失败 {entry.Failed} 个";
+        if (entry.Source == null || !rows.TryGetValue(entry.Source, out var row)) return;
+        row.SubItems[4].Text = entry.Kind switch
         {
-            string name = number == 1 ? stem : $"{stem} ({number})";
-            string path = Path.Combine(folder, $"{name}.{ext}");
-            if (!Path.Exists(path) && !Path.Exists($"{path}.conversion.json"))
-                return path;
-        }
-    }
-
-    private string? ChooseDestination(string source, string targetFormat)
-    {
-        using var save = new SaveFileDialog
-        {
-            Title = $"保存音频版 {targetFormat.ToUpperInvariant()}",
-            Filter = $"{targetFormat.ToUpperInvariant()} 点读包 (*.{targetFormat})|*.{targetFormat}",
-            DefaultExt = targetFormat,
-            AddExtension = true,
-            FileName = $"{Path.GetFileNameWithoutExtension(source)}-音频版.{targetFormat}",
-            OverwritePrompt = false,
+            "success" => entry.Isolated ? "单独安装" : "成功",
+            "failure" => "失败",
+            _ => "转换中",
         };
-        save.FileOk += (_, e) =>
-        {
-            if (!Path.GetExtension(save.FileName).Equals($".{targetFormat}", StringComparison.OrdinalIgnoreCase))
-            {
-                e.Cancel = true;
-                ShowError($"请使用 .{targetFormat} 扩展名保存。");
-            }
-            else if (File.Exists(save.FileName) || File.Exists($"{save.FileName}.conversion.json"))
-            {
-                e.Cancel = true;
-                ShowError("输出包或转换报告已存在。请选择新的文件名。");
-            }
-        };
-        if (save.ShowDialog(this) != DialogResult.OK)
-            return null;
-
-        return save.FileName;
+        if (entry.Kind is "success" or "failure")
+            row.ToolTipText = entry.Source + Environment.NewLine + entry.Message;
     }
-
-    private static async Task ConvertFileAsync(string source, string destination, string targetFormat)
-    {
-        string sourceFormat = targetFormat == "bnf" ? "bnl" : "bnf";
-        string root = AppContext.BaseDirectory;
-        string template = Path.Combine(root, "Resources", $"target.{targetFormat}");
-        if (!File.Exists(template))
-            throw new IOException("找不到所需模板。请重新解压完整的 Windows 构建包。");
-        await RunConverterAsync([$"convert-{sourceFormat}-to-{targetFormat}", source, template, destination, "--audio-only"]);
-        if (!File.Exists(destination) || !File.Exists($"{destination}.conversion.json"))
-            throw new IOException("转换程序未生成完整的输出文件。");
-    }
-
-    private static async Task<string> RunConverterAsync(IEnumerable<string> arguments)
-    {
-        string root = AppContext.BaseDirectory;
-        string converter = Path.Combine(root, "penconvert.exe");
-        if (!File.Exists(converter))
-            throw new IOException("找不到转换程序。请重新解压完整的 Windows 构建包。");
-        var processInfo = new ProcessStartInfo(converter)
-        {
-            WorkingDirectory = root,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8,
-        };
-        foreach (var argument in arguments)
-            processInfo.ArgumentList.Add(argument);
-
-        using var process = Process.Start(processInfo)
-            ?? throw new InvalidOperationException("无法启动转换程序。");
-        var readOutput = process.StandardOutput.ReadToEndAsync();
-        var readError = process.StandardError.ReadToEndAsync();
-        await process.WaitForExitAsync();
-        var error = (await readError).Trim();
-        if (process.ExitCode != 0)
-            throw new InvalidOperationException(error.Length == 0
-                ? $"转换程序退出（代码 {process.ExitCode}）。"
-                : error);
-        return await readOutput;
-    }
-
-    private void ShowError(string message) =>
-        MessageBox.Show(this, message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
 }

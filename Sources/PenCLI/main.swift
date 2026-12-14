@@ -22,12 +22,20 @@ private func portableOptions(_ arguments: ArraySlice<String>, forConversion: Boo
     var supplied = Set<String>()
     while let flag = remaining.popFirst() {
         guard supplied.insert(flag).inserted else { throw PenError.invalid("选项重复：\(flag)。") }
-        if !forConversion, ["--template", "--cover", "--book-id", "--revision", "--allow-lossy"].contains(flag) {
+        if !forConversion, ["--template", "--cover", "--book-id", "--revision", "--allow-lossy", "--normalize-channels"].contains(flag) {
             throw PenError.invalid("选项 \(flag) 仅用于 convert-as。")
         }
         if flag == "--allow-lossy" {
             options.allowLossy = true
             continue
+        }
+        if flag == "--normalize-channels" {
+            #if os(macOS)
+            options.normalizeChannels = true
+            continue
+            #else
+            throw PenError.invalid("当前仅 macOS 支持调用本机 FFmpeg 统一声道。")
+            #endif
         }
         guard let value = remaining.popFirst(), !value.hasPrefix("--") else {
             throw PenError.invalid("选项 \(flag) 缺少参数。")
@@ -53,6 +61,39 @@ private func portableOptions(_ arguments: ArraySlice<String>, forConversion: Boo
         }
     }
     return options
+}
+
+private func inputPaths(_ args: ArraySlice<String>) throws -> [URL] {
+    let paths: [String]
+    if args.elementsEqual(["--paths-stdin"]) {
+        let data = try FileHandle.standardInput.readToEnd() ?? Data()
+        paths = try JSONDecoder().decode([String].self, from: data)
+    } else {
+        paths = Array(args)
+    }
+    guard !paths.isEmpty, paths.allSatisfy({ !$0.isEmpty && !$0.utf8.contains(0) }) else {
+        throw PenError.invalid("请选择有效的点读包或文件夹。")
+    }
+    return paths.map { URL(fileURLWithPath: $0) }
+}
+
+private func runSelection(_ args: [String]) throws {
+    guard args.count >= 4, !args[2].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+          let boundary = args[3...].firstIndex(where: { $0 == "--" || $0 == "--paths-stdin" }) else {
+        throw PenError.invalid("请选择输出格式、存放目录和源点读包。")
+    }
+    let paths = try inputPaths(args[(args[boundary] == "--" ? boundary + 1 : boundary)...])
+    let options = try portableOptions(args[3..<boundary], forConversion: true)
+    // The Windows client sends an already previewed list. A source replaced
+    // by a directory since preview must not add unseen files to the queue.
+    let items = ConversionSession.identify(paths, expandFolders: args[boundary] == "--")
+    try ConversionSession.run(items, target: args[1], directory: URL(fileURLWithPath: args[2], isDirectory: true),
+                              options: options) { event in
+        // A complete UTF-8 JSON record per event, including when stdout is a pipe.
+        guard var line = try? JSONEncoder().encode(event) else { return }
+        line.append(10)
+        FileHandle.standardOutput.write(line)
+    }
 }
 
 private struct PortableManifest: Decodable {
@@ -94,6 +135,14 @@ func run() throws {
         print(ReadingPackage.Format.outputFormats.map(\.rawValue).joined(separator: "\n"))
         return
     }
+    if args.first == "identify" {
+        try printJSON(ConversionSession.identify(inputPaths(args.dropFirst())))
+        return
+    }
+    if args.first == "convert-selected" {
+        try runSelection(args)
+        return
+    }
     guard args.count >= 2 else {
         print("""
         用法：penconvert inspect <文件>
@@ -110,7 +159,9 @@ func run() throws {
               penconvert convert-bnl-to-a8s <BNL> <输出文件夹>
               penconvert convert-folder <模板目录> <文件夹> [其他文件夹或点读包…]
               penconvert formats
-              penconvert convert-as <源包> <目标格式> <输出> [--source-format 格式] [--template 文件] [--source-template 文件] [--cover 码] [--book-id 书号] [--revision 版本] [--oid-map JSON] [--allow-lossy]
+              penconvert identify <源包或文件夹… | --paths-stdin>
+              penconvert convert-selected <目标格式或a8s-game> <存放目录> [转换选项] -- <源包或文件夹…>
+              penconvert convert-as <源包> <目标格式> <输出> [--source-format 格式] [--template 文件] [--source-template 文件] [--cover 码] [--book-id 书号] [--revision 版本] [--oid-map JSON] [--allow-lossy] [--normalize-channels]
               penconvert make-package <自制书清单.json> <输出.penpkg>
               penconvert inspect-package <源包> [--source-format 格式] [--source-template GMV] [--oid-map JSON]
         inspect、scan、rebuild-bnl、convert-bnl-to-nod、convert-folder 输出 JSON；extract 输出结果摘要。不修改输入文件。

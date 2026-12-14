@@ -6,7 +6,7 @@ extension ReadingPackage {
         let book = try hasGames ? BNLGameEntries.ordinaryAudioBook(data) : BNLBook(data: data, context: .v103)
         var limitations: [Limitation] = []
         if hasGames {
-            limitations.append(.init("BNL 游戏目录。保留游戏请使用原 BNL 的 A8S 游戏转换。"))
+            limitations.append(.init("含有游戏目录。要保留支持的游戏，请选择 A8S 游戏与听写。"))
         }
         func pointer(_ at: Int) throws -> Int {
             let raw = try data.u32(at)
@@ -38,8 +38,13 @@ extension ReadingPackage {
         if !decoded.strippedHeaders.isEmpty {
             notes.append("已从媒体 \(decoded.strippedHeaders) 移除异常标记的元数据头。")
         }
-        return .init(title: title, sourceFormat: .bnl, points: points, audio: index.audio, limitations: limitations,
-                     importNotes: notes.isEmpty ? nil : notes)
+        var package = Self(title: title, sourceFormat: .bnl, points: points, audio: index.audio, limitations: limitations,
+                           importNotes: notes.isEmpty ? nil : notes)
+        if hasGames {
+            package.bnlGameContainer = data
+            package.bnlGameSHA256 = book.sourceSHA256
+        }
+        return package
     }
 
     static func readBNF(_ data: Data, title: String) throws -> Self {

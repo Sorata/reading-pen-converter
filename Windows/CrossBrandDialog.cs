@@ -1,34 +1,23 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Text.Json;
-using System.Threading.Tasks;
 using System.Windows.Forms;
-using System.Drawing;
 
 namespace ReadingPenConverter;
 
-internal sealed class CrossBrandDialog : Form
+internal sealed record TargetFormat(string ID, string Extension, string Label)
 {
-    private sealed record Format(string ID, string Extension, string Label)
-    {
-        public bool HasBookID => ID is "penpkg" or "nod" or "t6nod" or "gmv";
-        public bool HasCover => ID is "penpkg" or "nob" or "nod" or "dab" or "dab-v3" or "das";
-        public bool BundledTemplate => ID is "bnl" or "bnf";
-        public bool Piyo => ID is "bxl" or "piyo-bnl";
-        public bool RestoresSource => ID is "dar" or "das" or "unb";
-        public bool HasTemplate => BundledTemplate || Piyo || RestoresSource || ID is "bnf-v10" or "t6nod" or "gmv";
-        public override string ToString() => Label;
-    }
-
-    private static readonly Format[] Formats = [
+    public static readonly TargetFormat[] Choices = [
+        new("", "", "请选择目标格式"),
         new("penpkg", "penpkg", "点读中间包 (.penpkg)"),
         new("bnl", "bnl", "毛毛虫 BNL"),
         new("bnf", "bnf", "BNF v11"),
         new("bnf-v10", "bnf", "BNF v10"),
-        new("nob", "nob", "A8S 普通点读 NOB"),
+        new("nob", "nob", "小蝌蚪 A8S 普通点读 NOB"),
+        new("a8s-game", "nob", "小蝌蚪 A8S 保留游戏与听写 NOB"),
         new("nod", "nod", "开放 NOD"),
         new("t6nod", "nod", "小蝌蚪 T6 NOD"),
         new("gmv", "gmv", "宝宝巴士 GMV"),
@@ -41,130 +30,158 @@ internal sealed class CrossBrandDialog : Form
         new("unb", "unb", "小达人 UNB"),
     ];
 
-    internal static bool SupportsFile(string path)
+    public static string InputFilter => "点读包|" + string.Join(";", Choices
+        .Where(f => f.Extension.Length > 0).Select(f => "*." + f.Extension).Distinct()) + "|所有文件|*.*";
+    public bool HasBookID => ID is "penpkg" or "nod" or "t6nod" or "gmv";
+    public bool HasCover => ID is "penpkg" or "nob" or "nod" or "dab" or "dab-v3" or "das";
+    public bool IsGame => ID == "a8s-game";
+    public bool IsPiyo => ID is "bxl" or "piyo-bnl";
+    public bool HasTemplate => IsPiyo || ID is "bnf" or "bnl" or "dar" or "das" or "unb" or "bnf-v10" or "t6nod" or "gmv";
+    public string TemplateTitle => ID switch
     {
-        var extension = Path.GetExtension(path).TrimStart('.');
-        return Formats.Any(format => format.Extension.Equals(extension, StringComparison.OrdinalIgnoreCase));
-    }
-
-    private sealed record Row(Label Label, Control Field, Control? Actions)
+        "dar" or "das" => "目标笔已安装模板",
+        "unb" => "普通 UNB v2 模板",
+        _ when IsPiyo => "小猴 Ver03 模板",
+        _ => "目标模板"
+    };
+    public string TemplateFilter => IsPiyo ? "小猴模板 (*.bnl;*.bxl)|*.bnl;*.bxl" : PackageFilter(Extension);
+    public static string PackageFilter(string ext) => $"点读包 (*.{ext})|*.{ext}";
+    public string? BundledTemplate
     {
-        public void Show(bool visible)
+        get
         {
-            Label.Visible = Field.Visible = visible;
-            if (Actions != null) Actions.Visible = visible;
+            if (ID is not ("bnf" or "bnl")) return null;
+            string file = Path.Combine(AppContext.BaseDirectory, "Resources", $"target.{Extension}");
+            return File.Exists(file) ? file : null;
         }
     }
 
-    private readonly Func<IEnumerable<string>, Task<string>> runConverter;
-    private readonly TextBox source = PathField("请选择点读包");
-    private readonly TextBox template = PathField();
-    private readonly TextBox sourceTemplate = PathField("自动读取源包");
-    private readonly TextBox oidMap = PathField("使用源点读码");
-    private readonly TextBox cover = new() { Dock = DockStyle.Fill, PlaceholderText = "沿用源包" };
-    private readonly TextBox bookID = new() { Dock = DockStyle.Fill, PlaceholderText = "沿用源包" };
-    private readonly ComboBox sourceFormat = FormatPicker();
-    private readonly ComboBox target = FormatPicker();
-    private readonly CheckBox allowLossy = new() { Text = "允许降级并在报告中列出", AutoSize = true };
-    private readonly Label status = new() { Dock = DockStyle.Fill, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft, AccessibleName = "转换状态" };
-    private readonly Button options = new() { Text = "展开转换选项", AutoSize = true, Anchor = AnchorStyles.Left };
-    private readonly Button convert = new() { Text = "转换并保存…", AutoSize = true };
-    private readonly Button close = new() { Text = "关闭", AutoSize = true, DialogResult = DialogResult.Cancel };
-    private readonly Button showFolder = new() { Text = "打开输出文件夹", AutoSize = true, Visible = false };
+    public bool NeedsTemplate(IEnumerable<SourceFile> sources)
+    {
+        if (!HasTemplate || BundledTemplate != null) return false;
+        if (!IsPiyo && ID is not ("dar" or "das" or "unb")) return true;
+        foreach (var source in sources)
+        {
+            if (source.Identification is not { } info) continue;
+            var native = info.Format == "penpkg" ? info.ReusableTemplate : info.Format;
+            if (IsPiyo ? native is not ("bxl" or "piyo-bnl") : native != ID) return true;
+        }
+        return false;
+    }
+
+    public override string ToString() => Label;
+}
+
+internal sealed record ConversionOptions(string Template = "", string SourceTemplate = "", string Mapping = "",
+    string Cover = "", string BookID = "", bool AllowLossy = false)
+{
+    public List<string> Arguments(TargetFormat target, string folder)
+    {
+        List<string> args = ["convert-selected", target.ID, folder];
+        if (target.IsGame) return args;
+        void Add(string flag, string? value)
+        {
+            if (string.IsNullOrEmpty(value)) return;
+            args.Add(flag);
+            args.Add(value);
+        }
+        if (target.HasTemplate) Add("--template", Template.Length > 0 ? Template : target.BundledTemplate);
+        Add("--source-template", SourceTemplate);
+        Add("--oid-map", Mapping);
+        if (target.HasCover) Add("--cover", Cover);
+        if (target.HasBookID) Add("--book-id", BookID);
+        if (target.ID != "penpkg" && AllowLossy) args.Add("--allow-lossy");
+        return args;
+    }
+}
+
+// Optional overrides only. Picking a source or changing an option never starts a conversion.
+internal sealed class CrossBrandDialog : Form
+{
     private readonly TableLayoutPanel fields = new()
     {
         Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 3,
     };
-    private readonly Row templateRow, sourceTemplateRow, mapRow, coverRow, bookRow, lossRow;
-    private bool expanded, busy;
-    private int previousContentHeight;
-    private string? outputFolder;
+    public ConversionOptions Options { get; private set; }
 
-    private Format Target => (Format)target.SelectedItem!;
-    private Format SourceChoice => (Format)sourceFormat.SelectedItem!;
-    private bool HasSourceTemplate => SourceChoice.ID == "gmv" ||
-        (SourceChoice.ID.Length == 0 && Path.GetExtension(source.Text).Equals(".gmv", StringComparison.OrdinalIgnoreCase));
-
-    public CrossBrandDialog(Func<IEnumerable<string>, Task<string>> runConverter, string? sourcePath = null)
+    public CrossBrandDialog(TargetFormat target, ConversionOptions initial, bool hasGMV, int count)
     {
-        this.runConverter = runConverter;
-        Text = "跨品牌转换";
+        Options = initial;
+        Text = "转换选项";
         ShowInTaskbar = false;
         MinimizeBox = false;
+        MaximizeBox = false;
         AutoScaleDimensions = new SizeF(96, 96);
         AutoScaleMode = AutoScaleMode.Dpi;
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(600, 275);
-        MinimumSize = new Size(470, 260);
+        ClientSize = new Size(580, 300);
+        MinimumSize = new Size(480, 200);
         Padding = new Padding(14);
-
-        sourceFormat.Items.Add(new Format("", "", "自动识别"));
-        sourceFormat.Items.AddRange(Formats);
-        target.Items.AddRange(Formats);
-        sourceFormat.SelectedIndex = target.SelectedIndex = 0;
 
         fields.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         fields.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        AddRow("源格式", sourceFormat);
-        AddFileRow("源点读包", source, () => SourceChoice.ID.Length > 0
-            ? PackageFilter(SourceChoice.Extension)
-            : "点读包|" + string.Join(";", Formats.Select(f => "*." + f.Extension).Distinct()), canClear: false);
-        AddRow("目标格式", target);
-        templateRow = AddFileRow("目标模板", template, () => Target.Piyo
-            ? "小猴模板 (*.bnl;*.bxl)|*.bnl;*.bxl" : PackageFilter(Target.Extension));
-        // Keep the toggle before its contents in the keyboard navigation order.
-        AddRow("", options);
-        sourceTemplateRow = AddFileRow("源 GMV 模板", sourceTemplate, () => PackageFilter("gmv"));
-        mapRow = AddFileRow("点读码映射", oidMap, () => "JSON (*.json)|*.json");
-        coverRow = AddRow("封面点读码", cover);
-        bookRow = AddRow("本地书号", bookID);
-        lossRow = AddRow("", allowLossy);
+        var template = PathField(initial.Template, target.BundledTemplate != null ? "使用内置模板" : "使用原包或选择目标模板");
+        var sourceTemplate = PathField(initial.SourceTemplate, "自动读取源包");
+        var mapping = PathField(initial.Mapping, "使用原点读码");
+        var cover = new TextBox { Dock = DockStyle.Fill, Text = initial.Cover, PlaceholderText = "沿用源包" };
+        var bookID = new TextBox { Dock = DockStyle.Fill, Text = initial.BookID, PlaceholderText = "沿用源包" };
+        var allowLossy = new CheckBox { Text = "允许降级并在报告中列出", AutoSize = true, Checked = initial.AllowLossy };
+        if (target.HasTemplate) AddFileRow(target.TemplateTitle, template, target.TemplateFilter);
+        if (hasGMV) AddFileRow("源 GMV 模板", sourceTemplate, TargetFormat.PackageFilter("gmv"));
+        AddFileRow("点读码映射", mapping, "JSON (*.json)|*.json");
+        if (target.HasCover) AddRow("封面点读码", cover);
+        if (target.HasBookID) AddRow("本地书号", bookID);
+        if (target.ID != "penpkg") AddRow("", allowLossy);
 
-        var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Margin = Padding.Empty };
-        scroll.Controls.Add(fields);
+        var apply = new Button { AutoSize = true, Text = "确定" };
+        var cancel = new Button { AutoSize = true, Text = "取消", DialogResult = DialogResult.Cancel };
         var buttons = new FlowLayoutPanel
         {
-            AutoSize = true, Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft,
-            WrapContents = false, Margin = Padding.Empty,
+            Dock = DockStyle.Fill, AutoSize = true, FlowDirection = FlowDirection.RightToLeft, WrapContents = false,
         };
-        buttons.Controls.AddRange([close, convert, showFolder]);
+        buttons.Controls.AddRange([apply, cancel]);
+        var notice = new Label
+        {
+            AutoSize = true, Dock = DockStyle.Fill, Padding = new Padding(0, 0, 0, 8),
+            Text = count > 1 ? $"选项将用于这 {count} 个文件，请确认码表和书号适用于整批。" : target.Label,
+        };
+        var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Margin = Padding.Empty };
+        scroll.Controls.Add(fields);
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.Controls.Add(scroll, 0, 0);
-        status.AutoSize = true;
-        layout.Controls.Add(status, 0, 1);
+        layout.Controls.Add(notice, 0, 0);
+        layout.Controls.Add(scroll, 0, 1);
         layout.Controls.Add(buttons, 0, 2);
         Controls.Add(layout);
-        AcceptButton = convert;
-        CancelButton = close;
-        options.Click += (_, _) => { expanded = !expanded; RefreshFields(fitHeight: true); };
-        target.SelectedIndexChanged += (_, _) => { template.Clear(); allowLossy.Checked = false; FormatChanged(); };
-        sourceFormat.SelectedIndexChanged += (_, _) => { sourceTemplate.Clear(); FormatChanged(); };
-        source.TextChanged += (_, _) => { sourceTemplate.Clear(); FormatChanged(); };
-        template.TextChanged += (_, _) => { ClearResult(); RefreshFields(); };
-        foreach (var input in new[] { sourceTemplate, oidMap, cover, bookID })
-            input.TextChanged += (_, _) => OptionChanged();
-        allowLossy.CheckedChanged += (_, _) => OptionChanged();
-        convert.Click += async (_, _) => await SaveAsync();
-        showFolder.Click += (_, _) => Program.OpenFolder(this, outputFolder);
-        FormClosing += (_, args) => { if (busy) args.Cancel = true; };
-        source.Text = sourcePath ?? "";
-        RefreshFields();
-        Shown += (_, _) => FitHeight();
-        DpiChanged += (_, _) => previousContentHeight = 0;
+        AcceptButton = apply;
+        CancelButton = cancel;
+        apply.Click += (_, _) =>
+        {
+            if (!ValidNumber(cover) || !ValidNumber(bookID)) return;
+            Options = new(template.Text, sourceTemplate.Text, mapping.Text, cover.Text.Trim(), bookID.Text.Trim(), allowLossy.Checked);
+            DialogResult = DialogResult.OK;
+        };
     }
 
-    private static TextBox PathField(string placeholder = "") =>
-        new() { ReadOnly = true, Dock = DockStyle.Fill, PlaceholderText = placeholder };
-    private static ComboBox FormatPicker() =>
-        new() { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill };
-    private static string PackageFilter(string extension) => $"点读包 (*.{extension})|*.{extension}";
+    private bool ValidNumber(TextBox field)
+    {
+        var value = field.Text.Trim();
+        if (value.Length == 0 || (uint.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n > 0))
+            return true;
+        MessageBox.Show(this, field.AccessibleName + "必须是 1 到 4294967295 之间的整数。", Text,
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        field.Focus();
+        return false;
+    }
 
-    private Row AddRow(string title, Control field, Control? actions = null)
+    private static TextBox PathField(string path, string placeholder) =>
+        new() { ReadOnly = true, Dock = DockStyle.Fill, Text = path, PlaceholderText = placeholder };
+
+    private void AddRow(string title, Control field, Control? actions = null)
     {
         int index = fields.RowCount++;
         fields.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -174,207 +191,21 @@ internal sealed class CrossBrandDialog : Form
         fields.Controls.Add(field, 1, index);
         if (actions != null) fields.Controls.Add(actions, 2, index);
         else fields.SetColumnSpan(field, 2);
-        return new Row(label, field, actions);
     }
 
-    private Row AddFileRow(string title, TextBox field, Func<string> filter, bool canClear = true)
+    private void AddFileRow(string title, TextBox field, string filter)
     {
         var buttons = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = Padding.Empty };
         var select = new Button { Text = "选择…", AccessibleName = "选择" + title, AutoSize = true };
         select.Click += (_, _) =>
         {
-            using var open = new OpenFileDialog { Title = "选择" + field.AccessibleName, Filter = filter() };
+            using var open = new OpenFileDialog { Title = "选择" + title, Filter = filter };
             if (open.ShowDialog(this) == DialogResult.OK) field.Text = open.FileName;
         };
-        buttons.Controls.Add(select);
-        if (canClear)
-        {
-            var clear = new Button { Text = "清除", AccessibleName = "清除" + title, AutoSize = true, Visible = false };
-            clear.Click += (_, _) => field.Clear();
-            field.TextChanged += (_, _) => clear.Visible = field.TextLength > 0;
-            buttons.Controls.Add(clear);
-        }
-        return AddRow(title, field, buttons);
-    }
-
-    private string? BundledTemplatePath => Target.BundledTemplate
-        ? Path.Combine(AppContext.BaseDirectory, "Resources", $"target.{Target.Extension}") : null;
-
-    private bool CanUseSourceTemplate()
-    {
-        // An intermediate package can retain an embedded native package.
-        bool Matches(Format format) => format.ID == "penpkg" ||
-            (Target.Piyo && format.Piyo) || (Target.RestoresSource && Target.ID == format.ID);
-        if (SourceChoice.ID.Length > 0) return Matches(SourceChoice);
-        if (source.TextLength == 0) return true;
-        var extension = Path.GetExtension(source.Text).TrimStart('.');
-        return Formats.Any(format => format.Extension.Equals(extension, StringComparison.OrdinalIgnoreCase) && Matches(format));
-    }
-
-    private void RefreshFields(bool fitHeight = false)
-    {
-        fields.SuspendLayout();
-        templateRow.Show(Target.HasTemplate);
-        templateRow.Label.Text = Target.ID switch
-        {
-            "unb" => "普通 UNB v2 模板",
-            "dar" or "das" => "目标笔已安装模板",
-            _ => "目标模板",
-        };
-        template.AccessibleName = templateRow.Label.Text;
-        bool bundled = File.Exists(BundledTemplatePath);
-        bool required = Target.HasTemplate && !bundled && !((Target.Piyo || Target.RestoresSource) && CanUseSourceTemplate());
-        template.PlaceholderText = bundled ? "使用内置模板" : required ? "请选择模板" : "新制包需选择模板";
-        sourceTemplateRow.Show(expanded && HasSourceTemplate);
-        mapRow.Show(expanded);
-        coverRow.Show(expanded && Target.HasCover);
-        bookRow.Show(expanded && Target.HasBookID);
-        lossRow.Show(expanded && Target.ID != "penpkg");
-        UpdateOptionsCaption();
-        fields.ResumeLayout(true);
-        convert.Enabled = !busy && source.TextLength > 0 && (!required || template.TextLength > 0);
-        if (fitHeight) FitHeight();
-    }
-
-    private void UpdateOptionsCaption()
-    {
-        bool hasOptions = oidMap.TextLength > 0 || (HasSourceTemplate && sourceTemplate.TextLength > 0) ||
-            (Target.HasCover && cover.TextLength > 0) || (Target.HasBookID && bookID.TextLength > 0) ||
-            (Target.ID != "penpkg" && allowLossy.Checked);
-        options.Text = expanded ? "收起转换选项" : hasOptions ? "展开转换选项（已设置）" : "展开转换选项";
-    }
-
-    private void FitHeight()
-    {
-        if (!Visible || WindowState != FormWindowState.Normal) return;
-        var buttons = convert.Parent!;
-        int wanted = fields.PreferredSize.Height + status.PreferredHeight + buttons.PreferredSize.Height +
-            Padding.Vertical + status.Margin.Vertical + LogicalToDeviceUnits(8);
-        if (wanted == previousContentHeight) return;
-        // Add only the changed row height so a manually resized window keeps its extra space.
-        int height = previousContentHeight == 0 ? wanted : ClientSize.Height + wanted - previousContentHeight;
-        previousContentHeight = wanted;
-        var screen = Screen.FromControl(this).WorkingArea;
-        int available = screen.Height - (Height - ClientSize.Height);
-        ClientSize = new Size(ClientSize.Width, Math.Clamp(height, 1, Math.Max(1, available)));
-        if (Bottom > screen.Bottom) Top = Math.Max(screen.Top, screen.Bottom - Height);
-    }
-
-    private void ClearResult()
-    {
-        outputFolder = null;
-        showFolder.Visible = false;
-        status.Text = "";
-    }
-
-    private void FormatChanged()
-    {
-        ClearResult();
-        RefreshFields(fitHeight: true);
-    }
-
-    private void OptionChanged()
-    {
-        ClearResult();
-        UpdateOptionsCaption();
-    }
-
-    private async Task SaveAsync()
-    {
-        if (busy || !convert.Enabled) return;
-        var format = Target;
-        ClearResult();
-        string sourcePath = source.Text;
-        if (!File.Exists(sourcePath))
-        {
-            status.Text = "找不到源点读包，请重新选择。";
-            return;
-        }
-        var chosenTemplate = format.HasTemplate && template.TextLength > 0 ? template.Text : BundledTemplatePath;
-        List<string> args = [];
-        void Add(string flag, string? value)
-        {
-            if (string.IsNullOrEmpty(value)) return;
-            args.Add(flag);
-            args.Add(value);
-        }
-        Add("--source-format", SourceChoice.ID);
-        if (HasSourceTemplate) Add("--source-template", sourceTemplate.Text);
-        Add("--oid-map", oidMap.Text);
-        var inspectOptions = args.ToArray();
-        string coverValue = format.HasCover ? cover.Text.Trim() : "";
-        string bookValue = format.HasBookID ? bookID.Text.Trim() : "";
-        bool permitLoss = format.ID != "penpkg" && allowLossy.Checked;
-        bool focusCover = false;
-        busy = true;
-        fields.Enabled = false;
-        convert.Enabled = close.Enabled = false;
-        try
-        {
-            uint? chosenCover = ParseNumber(coverValue, "封面点读码");
-            _ = ParseNumber(bookValue, "本地书号");
-            var name = Path.GetFileNameWithoutExtension(sourcePath) + "-转换";
-            if (format.ID == "nob")
-            {
-                uint? oid = chosenCover ?? await ReadCoverAsync(sourcePath, inspectOptions);
-                if (oid is null)
-                {
-                    expanded = focusCover = true;
-                    RefreshFields(fitHeight: true);
-                    throw new InvalidOperationException("请在转换选项中填写 A8S 的封面点读码。");
-                }
-                name = oid.Value.ToString(CultureInfo.InvariantCulture);
-            }
-            using var save = new SaveFileDialog
-            {
-                Title = "保存跨品牌转换结果",
-                Filter = $"点读包 (*.{format.Extension})|*.{format.Extension}",
-                DefaultExt = format.Extension,
-                FileName = $"{name}.{format.Extension}",
-                OverwritePrompt = false,
-            };
-            status.Text = "";
-            if (save.ShowDialog(this) != DialogResult.OK) return;
-            Add("--template", chosenTemplate);
-            Add("--cover", coverValue);
-            Add("--book-id", bookValue);
-            if (permitLoss) args.Add("--allow-lossy");
-            status.Text = "正在转换并回读校验…";
-            await runConverter(new[] { "convert-as", sourcePath, format.ID, save.FileName }.Concat(args));
-            if (!File.Exists(save.FileName) || !File.Exists(save.FileName + ".conversion.json"))
-                throw new IOException("转换程序未生成完整的输出文件。");
-            outputFolder = Path.GetDirectoryName(save.FileName);
-            showFolder.Visible = outputFolder is not null;
-            status.Text = $"已保存 {Path.GetFileName(save.FileName)} 和转换报告。";
-        }
-        catch (Exception error)
-        {
-            status.Text = "转换未完成。";
-            MessageBox.Show(this, error.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-        }
-        finally
-        {
-            busy = false;
-            fields.Enabled = close.Enabled = true;
-            RefreshFields();
-            if (focusCover) cover.Focus();
-        }
-    }
-
-    private static uint? ParseNumber(string value, string name)
-    {
-        if (value.Length == 0) return null;
-        if (!uint.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out uint result))
-            throw new ArgumentException($"{name}必须是十进制无符号整数。");
-        return result;
-    }
-
-    private async Task<uint?> ReadCoverAsync(string sourcePath, string[] inspectOptions)
-    {
-        status.Text = "正在读取开书点读码…";
-        var contents = await runConverter(new[] { "inspect-package", sourcePath }.Concat(inspectOptions));
-        using var summary = JsonDocument.Parse(contents);
-        var covers = summary.RootElement.GetProperty("covers");
-        return covers.GetArrayLength() == 0 ? null : covers[0].GetUInt32();
+        var clear = new Button { Text = "清除", AccessibleName = "清除" + title, AutoSize = true, Visible = field.TextLength > 0 };
+        clear.Click += (_, _) => field.Clear();
+        field.TextChanged += (_, _) => clear.Visible = field.TextLength > 0;
+        buttons.Controls.AddRange([select, clear]);
+        AddRow(title, field, buttons);
     }
 }

@@ -211,6 +211,7 @@ final class ReadingPackageConversionTests: XCTestCase {
         options.template = input
         let output = folder.appendingPathComponent("book.nod")
         _ = try converter.convert(source, to: output, as: .t6nod, options: options)
+        XCTAssertEqual(try PackageIdentification.inspect(output).format, .t6nod)
         let read = try converter.read(output)
         XCTAssertEqual(read.sourceFormat, .t6nod)
         XCTAssertEqual(read.bookID, 120)

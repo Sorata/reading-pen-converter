@@ -59,19 +59,18 @@ public enum BNLToBNFConverter {
         guard opaqueEvents.isEmpty || nonAudio == .omitWithReport else {
             throw PenError.invalid("BNL 含有尚未转换的事件字段；需明确选择仅转换音频点读并在报告中列出省略项。")
         }
-        let tracks = source.media.sorted { $0.id < $1.id }
-        let ids = Dictionary(uniqueKeysWithValues: tracks.enumerated().map { ($0.element.id, $0.offset) })
         let decoded = try decodeAudio(source)
-        let audio = tracks.map { decoded.audio[$0.id]! }
-        let points = source.routes.map { route in
-            BNLWritePoint(code: route.code, mediaIDs: route.mediaIDs.map { ids[$0]! })
+        let package = try IndexedAudioPackage(format: .bnl, routes: source.routes.lazy.map { ($0.code, $0.mediaIDs) },
+                                               mediaIDs: Set(source.media.map(\.id))) { id in
+            guard let bytes = decoded.audio[id] else { throw PenError.invalid("BNL 媒体 \(id) 缺少已校验的音频。") }
+            return bytes
         }
-        let result = try BNFWriter.write(template: template, points: points, audio: audio)
+        let result = try BNFWriter.write(template: template, points: package.layoutPoints, audio: package.book.audio)
         let games = BNLGameEntries.inspect(source.data)
         return .init(data: result, report: .init(audioRepairs: decoded.repairs,
             sourceGameEntries: games.status == "no_game_directory" ? nil : games,
             sourceSHA256: source.sourceSHA256, outputSHA256: result.sha256,
-            templateSHA256: template.sha256, mediaCount: tracks.count,
+            templateSHA256: template.sha256, mediaCount: package.book.audio.count,
             mappedRouteCount: source.routes.filter { $0.index != nil }.count,
             emptySlotCount: source.routes.filter { $0.index == nil }.count,
             omittedEventFieldOffsets: opaqueEvents.map(\.fieldOffset), omittedEvents: opaqueEvents,

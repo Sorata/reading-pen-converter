@@ -45,6 +45,45 @@ final class BNLPackageConflictsTests: XCTestCase {
         try BNLPackageConflicts.validateCandidate(data: package([111, 120], context),
                                                 context: context, directory: directory)
     }
+    func testSessionIsolatesIntersectingRegistrationsWithoutOverwriting() throws {
+        let folder = try directory()
+        let existing = folder.appendingPathComponent("合订本.bnl")
+        let template = folder.appendingPathComponent("template.bin")
+        try header().write(to: template)
+        let original = try package([100, 110], .v103)
+        try original.write(to: existing)
+        let book = ReadingPackage(title: "单本", points: [.init(oid: 105, tracks: [0])],
+                                  audio: [MP3TestFixture.tone])
+        let source = folder.appendingPathComponent("单本.penpkg")
+        try ReadingPackageConversion.encode(book).write(to: source)
+        var settings = ReadingPackageConversion.Options()
+        settings.template = template
+        let explicit = folder.appendingPathComponent("指定名称.bnl")
+        XCTAssertThrowsError(try ReadingPackageConversion.convert(source, to: explicit, as: .bnl, options: settings)) {
+            guard case PenError.registrationConflict = $0 else { return XCTFail($0.localizedDescription) }
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: explicit.path))
+        var paths = Set<String>()
+        for _ in 0..<2 {
+            let result = try ConversionSession.run(ConversionSession.identify([source]), target: "bnl",
+                                                   directory: folder, options: settings) { event in
+                if event.kind == "success" { XCTAssertTrue(event.isolated) }
+                if event.kind == "failure" { XCTFail(event.message) }
+            }
+            XCTAssertTrue(result.isolated)
+            XCTAssertEqual(result.succeeded, 1)
+            XCTAssertEqual(result.failed, 0)
+            let path = try XCTUnwrap(result.outputs.first)
+            XCTAssertTrue(paths.insert(path).inserted)
+            let url = URL(fileURLWithPath: path)
+            XCTAssertEqual(url.deletingLastPathComponent().deletingLastPathComponent().path, folder.path)
+            XCTAssertEqual(try ReadingPackageConversion.read(url).points, book.points)
+            let report = try String(contentsOf: url.appendingPathExtension("conversion.json"), encoding: .utf8)
+            XCTAssertTrue(report.contains("请分开安装"))
+            XCTAssertTrue(result.message.contains("请分开安装"))
+        }
+        XCTAssertEqual(try Data(contentsOf: existing), original)
+    }
     func testCorruptAndUnknownPackagesFailClosed() throws {
         let context = try context(), directory = try directory()
         let path = directory.appendingPathComponent("损坏.bnl")

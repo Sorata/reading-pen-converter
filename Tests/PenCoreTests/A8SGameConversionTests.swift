@@ -6,6 +6,13 @@ final class A8SGameConversionTests: XCTestCase {
     private let cover: UInt32 = 91_000_000
     private let entry: UInt32 = 52_100
 
+    private func workspace() throws -> URL {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        addTeardownBlock { try FileManager.default.removeItem(at: folder) }
+        return folder
+    }
+
     private func fixture(dictation: Bool) throws -> (source: Data, audio: [Data], start: Int) {
         let context = BNLContext.v103
         let first = BNLBook.key(context.table1[2]), second = BNLBook.key(context.table2[0])
@@ -84,6 +91,103 @@ final class A8SGameConversionTests: XCTestCase {
     private func clip(_ data: Data, reference: Int) throws -> Data {
         let offset = Int(try data.u32(0x44)) + Int(try data.u32(reference))
         return data.subdata(in: offset..<(offset + Int(try data.u32(reference+4))))
+    }
+
+    func testGameAndDictationRoundTripThroughIntermediateMatchesDirectOutput() throws {
+        for dictation in [true, false] {
+            let folder = try workspace()
+            let source = folder.appendingPathComponent("游戏.bnl")
+            let intermediate = folder.appendingPathComponent("便携.penpkg")
+            let raw = try fixture(dictation: dictation).source
+            try raw.write(to: source)
+            try ReadingPackageConversion.convert(source, to: intermediate, as: .penpkg)
+            let model = try ReadingPackageConversion.read(intermediate)
+            XCTAssertEqual(model.bnlGameContainer, raw)
+            XCTAssertEqual(model.bnlGameSHA256, raw.sha256)
+            XCTAssertTrue(try PackageIdentification.inspect(intermediate).requiresGameExport)
+            let direct = try A8SGameConversion.convertAll(source, in: folder)
+            let restored = try A8SGameConversion.convertAll(intermediate, in: folder)
+            XCTAssertEqual(restored.count, dictation ? 1 : 2)
+            XCTAssertEqual(restored.map(\.report.variant), direct.map(\.report.variant))
+            let intermediateHash = try Data(contentsOf: intermediate).sha256
+            for (original, result) in zip(direct, restored) {
+                XCTAssertNotEqual(original.url, result.url)
+                XCTAssertEqual(original.report.sourceSHA256, raw.sha256)
+                XCTAssertEqual(result.report.sourceSHA256, intermediateHash)
+                XCTAssertEqual(result.report.stagedEntries[String(entry)], 0)
+                XCTAssertEqual(result.report.cover, cover)
+                XCTAssertEqual(result.report.mappedRouteCount, dictation ? 3 : 6)
+                XCTAssertGreaterThan(try XCTUnwrap(result.report.sourceAudioCount), model.audio.count)
+                let expected = try Data(contentsOf: original.url)
+                let bytes = try Data(contentsOf: result.url)
+                XCTAssertEqual(bytes.sha256, result.report.outputSHA256)
+                // Compare the complete body, allowing for a change of date at midnight.
+                XCTAssertEqual(bytes.dropFirst(0xc44), expected.dropFirst(0xc44))
+                let routes = try index(bytes)
+                XCTAssertNotNil(routes[entry])
+                let reportURL = result.url.appendingPathExtension("conversion.json")
+                let report = try JSONDecoder().decode(A8SGameConversion.Report.self, from: Data(contentsOf: reportURL))
+                XCTAssertEqual(report.outputSHA256, result.report.outputSHA256)
+                XCTAssertEqual(report.sourceAudioCount, result.report.sourceAudioCount)
+            }
+            XCTAssertEqual(try Data(contentsOf: source), raw)
+        }
+    }
+
+    func testGameExportRejectsEditedPointsAudioAndDamagedNativeData() throws {
+        let folder = try workspace()
+        let file = folder.appendingPathComponent("修改.penpkg")
+        let fixture = try fixture(dictation: false)
+        let original = try ReadingPackage.readBNL(fixture.source, title: "测试")
+        var changed = fixture.source
+        changed[fixture.start + 76 + 40] ^= 1 // A game-only field absent from the ordinary point list.
+        let edits: [(inout ReadingPackage) -> Void] = [
+            { $0.points[0] = .init(oid: self.cover + 42, tracks: [0]) },
+            { $0.points[0] = .init(oid: self.cover, tracks: [0], playback: .cycle) },
+            { $0.audio[0] = MP3TestFixture.tone },
+            { $0.coverOIDs = [self.cover] },
+            { $0.bnlGameContainer = changed },
+            { $0.bnlGameContainer = nil },
+            { $0.bnlGameSHA256 = nil },
+            { $0.bnlGameContainer = nil; $0.bnlGameSHA256 = nil }
+        ]
+        for (index, edit) in edits.enumerated() {
+            var edited = original
+            edit(&edited)
+            try ReadingPackageConversion.encode(edited).write(to: file)
+            XCTAssertThrowsError(try A8SGameConversion.convertAll(file, in: folder), "Edit \(index)")
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), [file.lastPathComponent])
+        }
+    }
+
+    func testOrdinaryBNLDefaultModeAndRotationSurviveBothPaths() throws {
+        for (reserved, cycle) in [(false, true), (true, true), (true, false)] {
+            let folder = try workspace()
+            let source = folder.appendingPathComponent("普通.bnl")
+            let intermediate = folder.appendingPathComponent("普通.penpkg")
+            var raw = try fixture(dictation: true).source
+            NODOpenBook.put(&raw, 0x34, reserved ? .max : 0)
+            if !cycle { NODOpenBook.put(&raw, 0x218, 0x00050002) }
+            try raw.write(to: source)
+            XCTAssertFalse(try BNLBook.containsGameDirectory(raw))
+            XCTAssertEqual(try A8SGameConversion.prefersNOB(raw), cycle)
+            XCTAssertEqual(try PackageIdentification.inspect(source).requiresGameExport, cycle)
+            try ReadingPackageConversion.convert(source, to: intermediate, as: .penpkg)
+            let model = try ReadingPackageConversion.read(intermediate)
+            XCTAssertNil(model.bnlGameContainer)
+            XCTAssertNil(model.bnlGameSHA256)
+            XCTAssertEqual(model.points.map(\.playback), [.ordered, cycle ? .cycle : .ordered])
+            for path in [source, intermediate] {
+                let (url, report) = try A8SGameConversion.convert(path, in: folder)
+                XCTAssertEqual(report.cover, cover)
+                XCTAssertTrue(report.stagedEntries.isEmpty)
+                XCTAssertEqual(report.mappedRouteCount, 2)
+                XCTAssertEqual(report.sourceAudioCount, 3)
+                let result = try ReadingPackageConversion.read(url)
+                XCTAssertEqual(result.coverOIDs, [cover])
+                try model.verifyAudio(in: result)
+            }
+        }
     }
 
     func testTimedDictationAndRotationKeepOriginalCodesAndAudio() throws {

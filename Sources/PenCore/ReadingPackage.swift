@@ -84,6 +84,11 @@ public struct ReadingPackage: Codable, Equatable, Sendable {
     public var piyoContainer: Data?
     /// An imported XDR package can be restored in its original format.
     var xdrContainer: Data?
+    /// Optional source actions, alternate languages and dictation tracks that
+    /// cannot be represented by the ordinary point list alone.
+    var bnlGameContainer: Data?
+    /// Detect accidental changes to native-only game data during a round trip.
+    var bnlGameSHA256: String?
 
     public init(title: String, sourceFormat: Format? = nil, bookID: UInt32? = nil,
                 revision: UInt32? = nil, coverOIDs: [UInt32] = [], points: [Point],
@@ -103,6 +108,17 @@ public struct ReadingPackage: Codable, Equatable, Sendable {
 
     public func validate() throws {
         guard schemaVersion == 1 else { throw PenError.invalid("不支持此中间包版本：\(schemaVersion)。") }
+        if let bnlGameContainer {
+            guard sourceFormat == .bnl, piyoContainer == nil, xdrContainer == nil,
+                  try BNLBook.containsGameDirectory(bnlGameContainer) else {
+                throw PenError.invalid("中间包的毛毛虫游戏目录与来源不匹配。")
+            }
+            guard bnlGameSHA256 == bnlGameContainer.sha256 else {
+                throw PenError.invalid("中间包的毛毛虫游戏数据摘要不匹配，请重新导入原书。")
+            }
+        } else if bnlGameSHA256 != nil {
+            throw PenError.invalid("中间包缺少毛毛虫游戏数据，请重新导入原书。")
+        }
         if let piyoContainer {
             _ = try PIYOContainer.inspect(piyoContainer)
             if points.isEmpty, audio.isEmpty, coverOIDs.isEmpty { return }

@@ -101,13 +101,128 @@ final class PIYOBookTests: XCTestCase {
         }
     }
 
-    func testRejectsUnsupportedSecondaryRoutesAndNoncontiguousOutput() throws {
+    func testMixedChannelJoinRequiresSeparateConsentAndPreservesSharedClips() throws {
+        // Silent MPEG-1 Layer III frames at 44.1 kHz and 128 kbps.
+        func silence(mono: Bool) -> Data {
+            let frame = Data([0xff, 0xfb, 0x90, mono ? 0xc0 : 0]) + Data(repeating: 0, count: 413)
+            return Data(Array(repeating: frame, count: 20).joined())
+        }
+        let mono = silence(mono: true), stereo = silence(mono: false)
+        let book = ReadingPackage(title: "Channels", points: [
+            .init(oid: oid, tracks: [1, 0]), .init(oid: oid + 5, tracks: [0])
+        ], audio: [mono, stereo])
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appendingPathComponent("source.penpkg")
+        let reference = directory.appendingPathComponent("template.bxl")
+        let output = directory.appendingPathComponent("converted.bnl")
+        try ReadingPackageConversion.encode(book).write(to: source)
+        try template().write(to: reference)
+        var options = ReadingPackageConversion.Options()
+        options.template = reference
+        func convert() throws -> ReadingPackageConversion.Report {
+            try ReadingPackageConversion.convert(source, to: output, as: .piyoBNL, options: options)
+        }
+        XCTAssertThrowsError(try convert()) { error in
+            XCTAssertTrue(error.localizedDescription.contains("统一声道"))
+            XCTAssertTrue(error.localizedDescription.contains(String(oid)))
+        }
+        options.normalizeChannels = true
+        XCTAssertThrowsError(try convert()) { XCTAssertTrue($0.localizedDescription.contains("允许降级")) }
+        options.normalizeChannels = false
+        options.allowLossy = true
+        XCTAssertThrowsError(try convert()) { XCTAssertTrue($0.localizedDescription.contains("单声道")) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: output.path))
+
+        // Integration is optional, so the unit suite also works without external tools.
+        guard ProcessInfo.processInfo.environment["PEN_TEST_FFMPEG"] == "1" else { return }
+        options.normalizeChannels = true
+        let report = try convert()
+        XCTAssertEqual(report.changes.count, 1)
+        XCTAssertTrue(report.changes[0].contains(String(oid)))
+        XCTAssertTrue(report.changes[0].contains("重编码"))
+        let result = try ReadingPackageConversion.read(output)
+        XCTAssertEqual(result.points.map(\.oid), [oid, oid + 5])
+        let joined = result.audio[result.points[0].tracks[0]]
+        XCTAssertTrue(joined.starts(with: stereo))
+        XCTAssertGreaterThan(try MP3Decoder.validate(joined).sampleFrames, 39 * 1152)
+        XCTAssertEqual(result.audio[result.points[1].tracks[0]], mono)
+    }
+
+    func testOlderPIYOPackageRecoversOnlyMissingBodyAndCanRestoreNativeBytes() throws {
+        let native = try PIYOBook.write(ReadingPackage(title: "PIYO", points: [
+            .init(oid: oid, tracks: [0]), .init(oid: oid + 12, tracks: [0])
+        ], audio: [MP3TestFixture.tone]), template: template(), as: .bxl)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let input = directory.appendingPathComponent("old.penpkg")
+        let output = directory.appendingPathComponent("restored.bxl")
+        var old = ReadingPackage(title: "Original", sourceFormat: .bxl, points: [], audio: [],
+                                 importNotes: ["小猴正文音频导入未通过", "其它备注"], piyoContainer: native)
+        try ReadingPackageConversion.encode(old).write(to: input)
+        XCTAssertEqual(try Inspector.inspect(input).details["普通音频点"], "2")
+        let recovered = try ReadingPackageConversion.read(input)
+        XCTAssertEqual(recovered.points.map(\.oid), [oid, oid + 12])
+        XCTAssertEqual(recovered.audio, [MP3TestFixture.tone])
+        XCTAssertEqual(recovered.importNotes?.first, "其它备注")
+        try ReadingPackageConversion.convert(input, to: output, as: .bxl)
+        XCTAssertEqual(try Data(contentsOf: output), native)
+
+        old.points = [.init(oid: oid + 1, tracks: [0])]
+        old.audio = [MP3TestFixture.tone]
+        try ReadingPackageConversion.encode(old).write(to: input)
+        XCTAssertEqual(try ReadingPackageConversion.read(input), old)
+    }
+
+    func testPreservesSparseCodesAcrossMoreThan65535Slots() throws {
+        let book = ReadingPackage(title: "Sparse", points: [
+            .init(oid: 70_460, tracks: [0]), .init(oid: 138_657, tracks: [0])
+        ], audio: [MP3TestFixture.tone])
+        let output = try PIYOBook.write(book, template: template(), as: .piyoBNL)
+        XCTAssertEqual(try output.u32(0x208), try output.u32(0x200))
+        let read = try PIYOBook.read(output, title: book.title)
+        XCTAssertEqual(read.points, book.points)
+        XCTAssertEqual(read.audio, book.audio)
+    }
+
+    func testFollowsPairedPointersAndRejectsAliasedOrUnmatchedRecords() throws {
+        let clip = MP3TestFixture.tone
+        let longer = try XCTUnwrap(MP3Structure.join(clip, clip))
+        let book = ReadingPackage(title: "Reordered", points: [
+            .init(oid: oid, tracks: [0]), .init(oid: oid + 2, tracks: [1])
+        ], audio: [clip, longer])
+        var output = try PIYOBook.write(book, template: template(), as: .bxl)
+        // Three slots plus the sentinel, 41 empty event fields, a count,
+        // two active-record IDs and two single-track records.
+        let secondary = 512 + 4 * 4 + 41 * 2 + 4 + 2 * 8
+        let first = try output.u32(0x204)
+        NODOpenBook.put(&output, 0x204, try output.u32(0x20c))
+        NODOpenBook.put(&output, 0x20c, first)
+        XCTAssertThrowsError(try PIYOBook.read(output, title: book.title))
+        let firstSecondary = try output.u32(secondary + 4)
+        NODOpenBook.put(&output, secondary + 4, try output.u32(secondary + 12))
+        NODOpenBook.put(&output, secondary + 12, firstSecondary)
+        let read = try PIYOBook.read(output, title: book.title)
+        XCTAssertEqual(read.points, [.init(oid: oid, tracks: [1]), .init(oid: oid + 2, tracks: [0])])
+        XCTAssertEqual(read.audio, [clip, longer])
+
+        var occupiedHole = output
+        NODOpenBook.put(&occupiedHole, secondary + 8, firstSecondary)
+        XCTAssertThrowsError(try PIYOBook.read(occupiedHole, title: book.title))
+        NODOpenBook.put(&output, 0x204, first)
+        NODOpenBook.put(&output, secondary + 4, firstSecondary)
+        XCTAssertThrowsError(try PIYOBook.read(output, title: book.title))
+    }
+
+    func testRejectsUnsupportedSecondaryRoutesAndExcessiveSpan() throws {
         let native = template()
         var modified = native
         modified[0x26e] = 1
         XCTAssertThrowsError(try PIYOBook.read(modified, title: ""))
         let sparse = ReadingPackage(title: "PIYO", points: [
-            .init(oid: oid, tracks: [0]), .init(oid: oid + 2, tracks: [0])
+            .init(oid: oid, tracks: [0]), .init(oid: oid + 1_000_000, tracks: [0])
         ], audio: [MP3TestFixture.tone])
         XCTAssertThrowsError(try PIYOBook.write(sparse, template: native, as: .bxl))
         XCTAssertThrowsError(try PIYOBook.write(sparse, template: nil, as: .bxl))

@@ -117,7 +117,22 @@ final class BNFBookTests: XCTestCase {
         let rangePointer = try patch(raw, offset: book.layout.bodyStart, bytes: [0xff,0xff])
         XCTAssertThrowsError(try BNFBook(data: rangePointer))
     }
-    func testInvalidAudioTagLengthsAndNonFFPadding() throws {
+    func testUniformSectorPaddingAfterAudioAndTags() throws {
+        let audio = MP3TestFixture.tone
+        let id3 = Data("TAG".utf8) + Data(repeating: 0, count: 125)
+        for clip in [audio, audio + id3] {
+            for fill: UInt8 in [0, 0xff] {
+                let allocation = clip + Data(repeating: fill, count: 511)
+                let bounds = try XCTUnwrap(BNFBook.strictAudioBounds(allocation))
+                XCTAssertEqual(bounds.end, audio.count)
+                XCTAssertNil(try BNFBook.strictAudioBounds(allocation + Data([fill])))
+            }
+            XCTAssertNil(try BNFBook.strictAudioBounds(clip + Data([0, 0xff])))
+            XCTAssertNil(try BNFBook.strictAudioBounds(clip + Data([0xff, 0])))
+            XCTAssertNil(try BNFBook.strictAudioBounds(clip + Data([1, 1])))
+        }
+    }
+    func testInvalidAudioTagLengthsAndMixedPadding() throws {
         let book = try BNFBook(data: fixture("research/bnf-program-search-artifacts/mis-61759.bnf"))
         let original = try book.decodedMediaAllocation(at: 0)
         let tag = try XCTUnwrap(original.range(of: Data("APETAGEX".utf8)))

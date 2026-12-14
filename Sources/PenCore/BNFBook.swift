@@ -191,7 +191,7 @@ public struct BNFBook: Sendable {
     }
 
     /// Returns only the verified MPEG stream, excluding metadata tags.
-    /// APE/ID3v1 allocation trailers and FF padding are excluded after validation.
+    /// APE/ID3v1 trailers and sector padding are excluded after validation.
     public func validatedAudio(at index: Int) throws -> Data {
         let allocation = try decodedMediaAllocation(at: index)
         guard let bounds = try Self.strictAudioBounds(allocation) else {
@@ -342,8 +342,10 @@ extension BNFBook {
         guard frames >= 3 else { return nil }
         let frameEnd = cursor
         guard let metadataEnd = MP3Structure.metadataEnd(data, after: cursor) else { return nil }
-        cursor = metadataEnd
-        guard data.count - cursor < 512, data[cursor...].allSatisfy({ $0 == 0xff }) else { return nil }
+        // Some v11 books use zero-filled sectors. Each tail must be uniform.
+        let padding = data[metadataEnd...]
+        guard padding.count < BNFCodec.pageSize,
+              padding.allSatisfy({ $0 == 0xff }) || padding.allSatisfy({ $0 == 0 }) else { return nil }
         return (audioStart, frameEnd, frames)
     }
 }

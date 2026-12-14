@@ -132,11 +132,13 @@ public struct BNLBook: Sendable {
         return (first, second)
     }
 
-    static func containsGameDirectory(_ data: Data) throws -> Bool {
-        let keys = try validatedPointerKeys(in: data, context: .v103)
+    static func containsGameDirectory(_ data: Data, context: BNLContext = .v103) throws -> Bool {
+        let keys = try validatedPointerKeys(in: data, context: context)
         let raw = try data.u32(0x34)
-        let count = raw == 0 || raw == UInt32.max ? raw : decodePointer(raw, keys.0, keys.1)
-        return count != 0
+        // Ordinary books may reserve the game count field with all ones.
+        guard raw != 0, raw != .max else { return false }
+        let count = decodePointer(raw, keys.0, keys.1)
+        return count != 0 && count != .max
     }
 
     public init(data: Data, context: BNLContext) throws {
@@ -171,7 +173,7 @@ public struct BNLBook: Sendable {
             do {
                 routes = try Self.audioRoutes(data: data, mediaTable: table, tracks: tracks, pointer: pointer)
             } catch {
-                guard try pointer(0x34) == 0 else { throw error }
+                guard try !Self.containsGameDirectory(data, context: context) else { throw error }
                 routes = try Self.extendedAudioRoutes(data: data, mediaTable: table, tracks: tracks, pointer: pointer)
             }
         }
