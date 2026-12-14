@@ -121,9 +121,9 @@ public enum ConversionSession {
                 let result: (paths: [String], detail: String)
                 if let format {
                     let (url, report) = try ReadingPackageConversion.convert(
-                        source, as: format, options: settings, onConflict: separateDestination
-                    ) { cover in
-                        try destination(for: source, format: format, directory: directory, cover: cover)
+                        source, as: format, options: settings, directory: directory, onConflict: separateDestination
+                    ) { resolved, cover, bookID in
+                        try destination(for: source, format: resolved, directory: directory, cover: cover, bookID: bookID)
                     }
                     result = ([url.path], "\(report.pointCount) 个点位、\(report.trackCount) 段音频")
                 } else {
@@ -159,7 +159,7 @@ public enum ConversionSession {
             }
         }
         let elapsed = String(format: "%.1f", Date().timeIntervalSince(started))
-        let warning = isolatedCount == 0 ? "" : " · \(isolatedCount) 个包已单独保存，码段重叠的包请分开安装"
+        let warning = isolatedCount == 0 ? "" : " · \(isolatedCount) 个包已单独保存，有冲突的包请分开安装"
         return log.emit("summary", "转换完成 · 成功 \(successes) 个 · 失败 \(failures) 个 · 输出 \(saved.count) 个包 · 用时 \(elapsed) 秒\(warning)",
                         outputs: saved, succeeded: successes, failed: failures, isolated: isolatedCount > 0)
     }
@@ -183,7 +183,7 @@ public enum ConversionSession {
     }
 
     private static func destination(for source: URL, format: ReadingPackage.Format, directory: URL,
-                                    cover: UInt32?) throws -> URL {
+                                    cover: UInt32?, bookID: UInt32?) throws -> URL {
         func available(_ url: URL) -> Bool {
             let manager = FileManager.default
             return !manager.fileExists(atPath: url.path)
@@ -199,11 +199,20 @@ public enum ConversionSession {
             }
             return file
         }
-        let stem = source.deletingPathExtension().lastPathComponent + "-转换"
+        var stem = source.deletingPathExtension().lastPathComponent
+        let suffix: String
+        if format == .babyBusG3, let bookID {
+            // Keep the sample naming convention even on repeated exports.
+            stem = stem.replacingOccurrences(of: #"(?:-G3)?_114_[0-9]+$"#, with: "", options: .regularExpression)
+            suffix = "-G3_114_\(bookID)"
+        } else {
+            stem += "-转换"
+            suffix = ""
+        }
         var number = 1
         while true {
             let name = number == 1 ? stem : "\(stem) (\(number))"
-            let file = directory.appendingPathComponent(name).appendingPathExtension(format.fileExtension)
+            let file = directory.appendingPathComponent(name + suffix).appendingPathExtension(format.fileExtension)
             if available(file) { return file }
             number += 1
         }

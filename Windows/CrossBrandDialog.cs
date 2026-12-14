@@ -14,13 +14,14 @@ internal sealed record TargetFormat(string ID, string Extension, string Label)
         new("", "", "请选择目标格式"),
         new("penpkg", "penpkg", "点读中间包 (.penpkg)"),
         new("bnl", "bnl", "毛毛虫 BNL"),
-        new("bnf", "bnf", "BNF v11"),
-        new("bnf-v10", "bnf", "BNF v10"),
+        new("babybus-g3", "bnf", "宝宝巴士 G3（BNF v11）"),
+        new("gmv", "gmv", "宝宝巴士 GMV（需 GMV 模板）"),
+        new("bnf", "bnf", "通用 BNF v11"),
+        new("bnf-v10", "bnf", "BNF v10（低位码）"),
         new("nob", "nob", "小蝌蚪 A8S 普通点读 NOB"),
         new("a8s-game", "nob", "小蝌蚪 A8S 保留游戏与听写 NOB"),
         new("nod", "nod", "开放 NOD"),
         new("t6nod", "nod", "小蝌蚪 T6 NOD"),
-        new("gmv", "gmv", "宝宝巴士 GMV"),
         new("bxl", "bxl", "小猴 BXL"),
         new("piyo-bnl", "bnl", "小猴 BNL"),
         new("dab", "dab", "小达人 DAB v2"),
@@ -32,7 +33,7 @@ internal sealed record TargetFormat(string ID, string Extension, string Label)
 
     public static string InputFilter => "点读包|" + string.Join(";", Choices
         .Where(f => f.Extension.Length > 0).Select(f => "*." + f.Extension).Distinct()) + "|所有文件|*.*";
-    public bool HasBookID => ID is "penpkg" or "nod" or "t6nod" or "gmv";
+    public bool HasBookID => ID is "penpkg" or "nod" or "t6nod" or "gmv" or "babybus-g3";
     public bool HasCover => ID is "penpkg" or "nob" or "nod" or "dab" or "dab-v3" or "das";
     public bool IsGame => ID == "a8s-game";
     public bool IsPiyo => ID is "bxl" or "piyo-bnl";
@@ -125,7 +126,8 @@ internal sealed class CrossBrandDialog : Form
         var sourceTemplate = PathField(initial.SourceTemplate, "自动读取源包");
         var mapping = PathField(initial.Mapping, "使用原点读码");
         var cover = new TextBox { Dock = DockStyle.Fill, Text = initial.Cover, PlaceholderText = "沿用源包" };
-        var bookID = new TextBox { Dock = DockStyle.Fill, Text = initial.BookID, PlaceholderText = "沿用源包" };
+        var bookID = new TextBox { Dock = DockStyle.Fill, Text = initial.BookID,
+            PlaceholderText = target.ID == "babybus-g3" ? "留空逐本自动分配" : "沿用源包" };
         var allowLossy = new CheckBox { Text = "允许降级并在报告中列出", AutoSize = true, Checked = initial.AllowLossy };
         if (target.HasTemplate) AddFileRow(target.TemplateTitle, template, target.TemplateFilter);
         if (hasGMV) AddFileRow("源 GMV 模板", sourceTemplate, TargetFormat.PackageFilter("gmv"));
@@ -144,7 +146,8 @@ internal sealed class CrossBrandDialog : Form
         var notice = new Label
         {
             AutoSize = true, Dock = DockStyle.Fill, Padding = new Padding(0, 0, 0, 8),
-            Text = count > 1 ? $"选项将用于这 {count} 个文件，请确认码表和书号适用于整批。" : target.Label,
+            Text = target.ID == "babybus-g3" ? "批量转换请留空书号。保留文件名末尾的 _114_书号.bnf，复制到笔上时只需 .bnf 文件。"
+                : count > 1 ? $"选项将用于这 {count} 个文件，请确认码表和书号适用于整批。" : target.Label,
         };
         var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Margin = Padding.Empty };
         scroll.Controls.Add(fields);

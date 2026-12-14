@@ -2,7 +2,7 @@ import Foundation
 
 /// Static model of the audited P19171 firmware lookup path. Not A8S hardware validation.
 public enum PackageConflicts {
-    public static let evidenceScope = "P19171 固件静态查找模型；尚未在 A8S 实机验证。"
+    public static let evidenceScope = "P19171 固件静态查找模型。宝宝巴士 G3 按样包的登记范围和书号检查重复，尚未实机验证。"
     public struct Interval: Codable, Equatable, Sendable {
         public let start: UInt32
         public let end: UInt32
@@ -11,9 +11,17 @@ public enum PackageConflicts {
     public struct Package: Codable, Sendable {
         public let name: String
         public let oid3BookCode: UInt32
+        public let babyBusBookID: UInt32?
         public let registrationRanges: [Interval]
         public init(name: String, data: Data) throws {
             let book = try BNFBook(data: data)
+            if BabyBusG3.hasSignature(data) {
+                let id = try BabyBusG3.validate(data, book: book)
+                // One registered interval can enclose two disjoint body ranges.
+                let interval = Interval(start: try data.u32(0xd6), end: try data.u32(0xda))
+                self.init(name: name, oid3BookCode: .max, registrationRanges: [interval], babyBusBookID: id)
+                return
+            }
             if try data.u16(0) == 10 {
                 try BNFTemplateProfile.validateV10(data, book: book, codec: BNFCodec(fileHeader: data))
                 // This legacy profile declares neither an OID3 book code nor
@@ -72,13 +80,14 @@ public enum PackageConflicts {
             self.init(name: name, oid3BookCode: try header.u32(8), registrationRanges: ranges)
         }
 
-        private init(name: String, oid3BookCode: UInt32, registrationRanges: [Interval]) {
+        private init(name: String, oid3BookCode: UInt32, registrationRanges: [Interval], babyBusBookID: UInt32? = nil) {
             self.name = name
             self.oid3BookCode = oid3BookCode
             self.registrationRanges = registrationRanges
+            self.babyBusBookID = babyBusBookID
         }
     }
-    public enum Kind: String, Codable, Sendable { case highCodeRangeOverlap, lowBookCodeDuplicate }
+    public enum Kind: String, Codable, Sendable { case highCodeRangeOverlap, lowBookCodeDuplicate, babyBusBookIDDuplicate }
     public struct Conflict: Codable, Sendable {
         public let kind: Kind
         public let firstIndex: Int
@@ -87,9 +96,12 @@ public enum PackageConflicts {
     }
     /// Ordered like the firmware's bnflist.lst: the first matching package wins.
     public static func firstMatch(code: UInt32, packages: [Package]) -> Int? {
-        if code <= 65534 { return packages.firstIndex { $0.oid3BookCode == code } }
-        if code <= 99999 { return nil }
-        return packages.firstIndex { $0.registrationRanges.contains { code >= $0.start && code <= $0.end } }
+        packages.firstIndex { package in
+            if package.babyBusBookID == nil && code < 100000 {
+                return code <= 65534 && package.oid3BookCode == code
+            }
+            return package.registrationRanges.contains { code >= $0.start && code <= $0.end }
+        }
     }
     public static func detect(_ packages: [Package]) -> [Conflict] {
         var result: [Conflict] = []
@@ -100,12 +112,17 @@ public enum PackageConflicts {
                     result.append(Conflict(kind: .lowBookCodeDuplicate, firstIndex: i, secondIndex: j,
                                            affectedCodes: Interval(start: a.oid3BookCode, end: a.oid3BookCode)))
                 }
+                let minimum: UInt32 = a.babyBusBookID != nil && b.babyBusBookID != nil ? 3 : 100000
                 for x in a.registrationRanges {
                     for y in b.registrationRanges {
-                        let low = max(100000, max(x.start, y.start)), high = min(x.end, y.end)
+                        let low = max(minimum, max(x.start, y.start)), high = min(x.end, y.end)
                         if low <= high { result.append(Conflict(kind: .highCodeRangeOverlap, firstIndex: i, secondIndex: j,
                                                                 affectedCodes: Interval(start: low, end: high))) }
                     }
+                }
+                if let id = a.babyBusBookID, id == b.babyBusBookID {
+                    result.append(Conflict(kind: .babyBusBookIDDuplicate, firstIndex: i, secondIndex: j,
+                                           affectedCodes: Interval(start: id, end: id)))
                 }
             }
         }

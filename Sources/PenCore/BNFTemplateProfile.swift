@@ -79,7 +79,7 @@ public enum BNFTemplateProfile {
               book.commands.count >= 4 else { throw fail() }
         // BNFBook also validates this preamble; keep the template contract explicit.
         let rangePage = try codec.decodePage(data.subdata(in: start+512..<start+1024), absoluteOffset: start+512)
-        guard rangePage.prefix(14) == Data([0,2,1,0,0,0,0xf8,3,0,0,8,0,0,0]) else { throw fail() }
+        guard rangePage.prefix(14) == BNFBook.rangeMarker else { throw fail() }
         // The two actual selector rows, including opaque fields, must match.
         for (index, type) in [(0, UInt16(30)), (1, UInt16(3))] {
             let row = book.commands[index]

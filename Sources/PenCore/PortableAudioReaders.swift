@@ -51,7 +51,8 @@ extension ReadingPackage {
         let book = try BNFBook(data: data)
         let v10 = try data.u16(0) == 10
         let verifiedLegacy = v10 && (try? BNFTemplateProfile.validateV10(data, book: book, codec: BNFCodec(fileHeader: data))) != nil
-        let verifiedSelectors = !v10 && (try? BNFTemplateProfile.validate(data)) != nil
+        let g3ID = try? BabyBusG3.validate(data, book: book)
+        let verifiedSelectors = !v10 && g3ID == nil && (try? BNFTemplateProfile.validate(data)) != nil
         var index = ReadingAudioIndex()
         var byID: [Int: Int] = [:]
         var points: [Point] = []
@@ -77,14 +78,15 @@ extension ReadingPackage {
             }
             let mapped = try ids.map { id in
                 if let previous = byID[id] { return previous }
-                let result = index.insert(try book.validatedAudio(at: id))
+                let result = index.insert(try book.validatedAudio(at: id, includingTags: g3ID != nil))
                 byID[id] = result
                 return result
             }
             points.append(.init(oid: oid, tracks: mapped, playback: playback))
         }
         let notes = verifiedLegacy ? ["BNF v10 低位码布局的空槽和固定控制行 99998/99999 已从音频点表略去。"] : nil
-        return .init(title: title, sourceFormat: v10 ? .bnf10 : .bnf, points: points, audio: index.audio,
+        let format: Format = g3ID != nil ? .babyBusG3 : (v10 ? .bnf10 : .bnf)
+        return .init(title: title, sourceFormat: format, bookID: g3ID, points: points, audio: index.audio,
                      limitations: limitations, importNotes: notes)
     }
 }

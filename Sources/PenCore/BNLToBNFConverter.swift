@@ -67,6 +67,7 @@ public enum BNLToBNFConverter {
         }
         let result = try BNFWriter.write(template: template, points: package.layoutPoints, audio: package.book.audio)
         let games = BNLGameEntries.inspect(source.data)
+        let notes = BabyBusG3.hasSignature(result) ? BabyBusG3.notes : BNFWriter.limitations
         return .init(data: result, report: .init(audioRepairs: decoded.repairs,
             sourceGameEntries: games.status == "no_game_directory" ? nil : games,
             sourceSHA256: source.sourceSHA256, outputSHA256: result.sha256,
@@ -74,7 +75,7 @@ public enum BNLToBNFConverter {
             mappedRouteCount: source.routes.filter { $0.index != nil }.count,
             emptySlotCount: source.routes.filter { $0.index == nil }.count,
             omittedEventFieldOffsets: opaqueEvents.map(\.fieldOffset), omittedEvents: opaqueEvents,
-            limitations: BNFWriter.limitations + (decoded.strippedHeaders.isEmpty ? [] : ["已从媒体 \(decoded.strippedHeaders) 移除异常标记的元数据头；保留并校验完整的 MP3 帧。"]) + (opaqueEvents.isEmpty ? [] : ["仅转换音频点读映射；原 BNL 的事件及其他非音频行为未移植，省略字段偏移见报告。"])))
+            limitations: notes + (decoded.strippedHeaders.isEmpty ? [] : ["已从媒体 \(decoded.strippedHeaders) 移除异常标记的元数据头；保留并校验完整的 MP3 帧。"]) + (opaqueEvents.isEmpty ? [] : ["仅转换音频点读映射；原 BNL 的事件及其他非音频行为未移植，省略字段偏移见报告。"])))
     }
 
     static func decodeAudio(_ source: BNLBook, required: Set<Int>? = nil) throws -> (

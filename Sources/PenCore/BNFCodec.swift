@@ -74,7 +74,8 @@ public struct BNFCodec: Sendable {
     /// Supply the beginning of the file (normally the first 64 KiB).
     /// Firmware-derived layout is currently validated for version 10 and 11 only.
     public init(fileHeader: Data) throws {
-        let bytes = Array(fileHeader)
+        // All validated header sectors precede the 16-bit body offset.
+        let bytes = Array(fileHeader.prefix(0x10000))
         func u16(_ b: [UInt8], _ p: Int) -> Int { Int(b[p]) | Int(b[p + 1]) << 8 }
         func u32(_ b: [UInt8], _ p: Int) -> UInt32 {
             UInt32(b[p]) | UInt32(b[p + 1]) << 8 | UInt32(b[p + 2]) << 16 | UInt32(b[p + 3]) << 24
@@ -113,6 +114,24 @@ public struct BNFCodec: Sendable {
         bodyStart = start
         let playlist = u32(second, 0x1c) &- primary
         directoryLayout = BNFBook.Layout(bodyStart: start, commandOrigin: Int(u32(second, 8) &- primary), mediaTableOrigin: Int(u32(second, 0x10) &- primary), playlistOrigin: playlist == UInt32.max ? nil : Int(playlist), commandCount: Int(u32(second, 0x70) &- primary))
+    }
+
+    /// Rewrite just the variable directory fields. Used both when serializing
+    /// books and when comparing a normalized device header to a known profile.
+    func setDirectory(in data: inout Data, command: Int, table: Int, playlist: Int?, count: Int) throws {
+        let pointer = try headerBlock(data.readingSlice(16, 16), decrypt: true)
+        let firstBase = Int(try pointer.u16(0))
+        let first = try headerBlock(data.readingSlice(firstBase, 512), decrypt: true)
+        let secondBase = firstBase + Int(try first.u16(0))
+        var header = try headerBlock(data.readingSlice(secondBase, 512), decrypt: true)
+        let key = UInt32(parameters.keys[0][0]) | UInt32(parameters.keys[0][1]) << 16
+        let fields: [(Int, UInt32)] = [(8, UInt32(command)), (0x10, UInt32(table)),
+                                       (0x1c, playlist.map(UInt32.init) ?? .max), (0x70, UInt32(count))]
+        for (offset, value) in fields {
+            var word = (value &+ key).littleEndian
+            withUnsafeBytes(of: &word) { header.replaceSubrange(offset..<(offset + 4), with: $0) }
+        }
+        data.replaceSubrange(secondBase..<(secondBase + 512), with: try headerBlock(header, decrypt: false))
     }
 
     // Inverse table in verified P19171 firmware at file offset 0x1d6298;

@@ -49,6 +49,9 @@ public struct PackageIdentification: Codable, Sendable {
             let version = try data.u16(0)
             let book = try BNFBook(data: data)
             let points = book.commands.lazy.filter { $0.oid != nil && $0.mediaIndices?.isEmpty == false }.count
+            if let id = try? BabyBusG3.validate(data, book: book) {
+                return Self(.babyBusG3, "宝宝巴士 G3", "BNF v11", "\(points) 个点位 · \(book.media.count) 个音频槽 · 书号 \(id)")
+            }
             // This layout is shared by several brands. Names and book titles do not identify hardware.
             return Self(version == 10 ? .bnf10 : .bnf, "机型未确定", "BNF v\(version)",
                         "\(points) 个点位 · \(book.media.count) 个音频槽")

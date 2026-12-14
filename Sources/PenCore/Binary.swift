@@ -177,7 +177,12 @@ public enum Inspector {
                 status = "完整目录已解析，可导出音频与点读命令"
                 details["完整目录"] = "已验证"
                 details["媒体数量"] = String(book.media.count)
-                details["音频点读码"] = String(book.commands.filter { $0.type == 2 && $0.oid != nil }.count)
+                details["音频点读码"] = String(book.commands.filter { $0.oid != nil && $0.mediaIndices?.isEmpty == false }.count)
+                if let id = try? BabyBusG3.validate(data, book: book) {
+                    format = BabyBusG3.title
+                    details["0xEE 原始字段（含义待确认）"] = nil
+                    details["G3 书号"] = String(id)
+                }
                 details["实际目录码段"] = book.ranges.map { "\($0.start)…\($0.end)" }.joined(separator: "、")
             } catch {
                 details["完整目录"] = "未通过"

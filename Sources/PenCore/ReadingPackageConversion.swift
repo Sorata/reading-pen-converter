@@ -110,7 +110,8 @@ public enum ReadingPackageConversion {
         default:
             throw PenError.invalid("没有可将 .\(suffix) 导入中间包的音频适配器。")
         }
-        if let format, format != .penpkg, result.sourceFormat != format {
+        if let format, format != .penpkg, result.sourceFormat != format,
+           !(format == .bnf && result.sourceFormat == .babyBusG3) {
             throw PenError.invalid("源文件与指定的 \(format.rawValue) 格式不匹配（识别为 \(result.sourceFormat?.rawValue ?? "未知格式")）。")
         }
         // PIYOBook validates decoded MP3 streams during import.
@@ -124,14 +125,28 @@ public enum ReadingPackageConversion {
         guard destination.pathExtension.lowercased() == target.fileExtension else {
             throw PenError.invalid("目标文件扩展名应为 .\(target.fileExtension)。")
         }
-        return try convert(source, as: target, options: options) { _ in destination }.report
+        return try convert(source, as: target, options: options, directory: destination.deletingLastPathComponent()) {
+            _, _, _ in destination
+        }.report
     }
 
-    /// Resolve the A8S filename from the same remapped, validated model that
-    /// supplies the audio. This avoids reading a large source twice.
-    static func convert(_ source: URL, as target: Format, options: Options,
+    /// Resolve A8S cover and G3 book-number filenames from the same validated
+    /// model that supplies the audio. This avoids reading a large source twice.
+    static func convert(_ source: URL, as requested: Format, options: Options, directory: URL,
                         onConflict: ((URL) throws -> URL)? = nil,
-                        destinationForCover: (UInt32?) throws -> URL) throws -> (url: URL, report: Report) {
+                        destinationForBook: (Format, UInt32?, UInt32?) throws -> URL) throws -> (url: URL, report: Report) {
+        let nativeTemplate: Data?
+        if [.bnf, .bnf10, .babyBusG3, .gmv].contains(requested), let url = options.template {
+            nativeTemplate = try Data(contentsOf: url, options: .mappedIfSafe)
+        } else { nativeTemplate = nil }
+        let isG3Template = nativeTemplate.map(BabyBusG3.hasSignature) == true
+        let target: Format = requested == .bnf && isG3Template ? .babyBusG3 : requested
+        if (target == .gmv || target == .bnf10) && isG3Template {
+            throw PenError.invalid("所选模板是宝宝巴士 G3 的 BNF v11。请改选「\(BabyBusG3.title)」，无需模板。")
+        }
+        if target == .babyBusG3, nativeTemplate != nil, !isG3Template {
+            throw PenError.invalid("模板与宝宝巴士 G3 样包不匹配。移除模板即可使用内置的 G3 格式。")
+        }
         if options.bookID != nil, !target.supportsBookID {
             throw PenError.invalid("目标 \(target.rawValue) 不支持指定书号。")
         }
@@ -142,6 +157,7 @@ public enum ReadingPackageConversion {
             throw PenError.invalid("统一声道仅用于小猴 BNL/BXL，需同时启用允许降级。")
         }
         if target.targetTemplatePolicy == .required, options.template == nil {
+            if target == .gmv { throw PenError.invalid("GMV 需要对应的 .gmv 模板和书号。G3 请选「\(BabyBusG3.title)」，无需模板。") }
             throw PenError.invalid("目标 \(target.rawValue) 需要已验证的本机模板文件。")
         }
         options.progress?("正在将源包读入中间模型并校验点读码和音频…")
@@ -170,7 +186,13 @@ public enum ReadingPackageConversion {
             book.coverOIDs = [code]
             changes.append("毛毛虫原书未标明封面，已自动选择最小的顺序播放点 \(code) 作为开书码，需在 A8S 上实测。")
         }
-        let destination = try destinationForCover(book.coverOIDs.first)
+        if target == .babyBusG3, let code = book.points.map(\.oid).min() {
+            let originalID = book.sourceFormat == .babyBusG3 ? book.bookID : nil
+            let id = try options.bookID ?? originalID ?? BabyBusG3.availableBookID(firstCode: code, in: directory)
+            book.bookID = id
+            changes.append("宝宝巴士 G3 使用书号 \(id)，输出 BNF v11。")
+        }
+        let destination = try destinationForBook(target, book.coverOIDs.first, book.bookID)
         var notes = ["包内数值点读码和回读验证不能代替目标笔对纸面点阵、选书和播放的实测。"]
         notes += original.importNotes ?? []
         let output: Data
@@ -203,7 +225,8 @@ public enum ReadingPackageConversion {
                 }
                 changes.append("输出省略 \(book.limitations.count) 项未移植的源行为。")
             }
-            output = try writeAudio(&book, as: target, options: options, changes: &changes, notes: &notes)
+            output = try writeAudio(&book, as: target, options: options, nativeTemplate: nativeTemplate,
+                                    changes: &changes, notes: &notes)
         }
         let sourceHash = data.sha256, outputHash = output.sha256
         let tracks = target == .penpkg || (target.restoresXDRSource && options.template == nil)
@@ -226,7 +249,7 @@ public enum ReadingPackageConversion {
             // destination always stays strict, as do all other validation errors.
             guard let onConflict else { throw PenError.registrationConflict(reason) }
             let separate = try onConflict(destination)
-            let warning = "码段重叠，已改用独立子目录。请分开安装冲突的书。\(reason)"
+            let warning = "检测到冲突，已改用独立子目录。请分开安装冲突的书。\(reason)"
             notes.append(warning)
             options.progress?(warning)
             return try save(separate)
@@ -241,9 +264,10 @@ public enum ReadingPackageConversion {
         return (try? book.verifyAudio(in: native)) != nil
     }
 
-    private static func writeAudio(_ book: inout ReadingPackage, as target: Format, options: Options,
+    private static func writeAudio(_ book: inout ReadingPackage, as target: Format, options: Options, nativeTemplate: Data?,
                                    changes: inout [String], notes: inout [String]) throws -> Data {
         func template() throws -> Data {
+            if let nativeTemplate { return nativeTemplate }
             guard let url = options.template else { throw PenError.invalid("目标 \(target.rawValue) 需要已验证的本机模板文件。") }
             return try Data(contentsOf: url, options: .mappedIfSafe)
         }
@@ -273,7 +297,7 @@ public enum ReadingPackageConversion {
             guard point.tracks.count > 1, point.playback != .ordered else { return false }
             let preservesCycle = (target == .nob || target == .dab3 || target.restoresXDRSource)
                 && point.playback == .cycle && !covers.contains(point.oid)
-            return target != .bnf && !preservesCycle
+            return target != .bnf && target != .babyBusG3 && !preservesCycle
         }.map(\.oid)
         if !unsupported.isEmpty {
             try acceptLoss("目标格式将 \(unsupported.count) 个轮换、随机或打乱点位转换成顺序播放（示例：\(unsupported.prefix(10).map(String.init).joined(separator: "、"))）。")
@@ -302,7 +326,7 @@ public enum ReadingPackageConversion {
             output = try BNLWriter.build(header: header, context: .v103, points: points, audio: book.audio)
             readback = try .readBNL(output, title: book.title)
             notes += BNLWriter.limitations
-        case .bnf, .bnf10:
+        case .bnf, .bnf10, .babyBusG3:
             let points = book.points.map { BNLWritePoint(code: $0.oid, mediaIDs: $0.tracks) }
             let modes = Dictionary(uniqueKeysWithValues: book.points.map { point -> (UInt32, UInt16) in
                 if target == .bnf10 { return (point.oid, 1) }
@@ -313,8 +337,15 @@ public enum ReadingPackageConversion {
                 case .random: return (point.oid, 3)
                 }
             })
-            output = try BNFWriter.write(template: template(), points: points, audio: book.audio, playbackModes: modes,
-                                         legacyV10: target == .bnf10)
+            output = try BNFWriter.write(template: nativeTemplate, points: points, audio: book.audio, playbackModes: modes,
+                                         legacyV10: target == .bnf10, babyBusBookID: target == .babyBusG3 ? book.bookID : nil)
+            if target == .babyBusG3 {
+                notes += BabyBusG3.notes
+                if book.points.contains(where: { $0.tracks.count > 1 || $0.playback != .ordered }) {
+                    notes.append("多段或非顺序播放沿用 BNF v11 播放表，现有 G3 样包只覆盖单段顺序播放。")
+                }
+                return output
+            }
             // BNFWriter already verifies each command and exact MPEG bytes within
             // the padded allocation. The BNF input adapter removes source tags.
             notes.append("BNF 沿用模板设备和书籍身份字段，已回读播放模式、音频和点读码。")

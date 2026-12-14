@@ -29,6 +29,9 @@ public enum ConversionFiles {
                     throw PenError.invalid("无法完成同目录 BNF 冲突检查：\(sibling.lastPathComponent)：\(error.localizedDescription)。请使用可完整检查的输出目录。")
                 }
                 if let conflict = PackageConflicts.detect([existing, candidate]).first {
+                    if conflict.kind == .babyBusBookIDDuplicate {
+                        throw PenError.registrationConflict("与 \(sibling.lastPathComponent) 共用 G3 书号 \(conflict.affectedCodes.start)。请留空自动分配或填写其他书号。")
+                    }
                     throw PenError.registrationConflict("与同目录的 \(sibling.lastPathComponent) 存在点读码冲突（\(conflict.affectedCodes.start)…\(conflict.affectedCodes.end)），未保存。改文件名不能消除码段冲突。")
                 }
             }

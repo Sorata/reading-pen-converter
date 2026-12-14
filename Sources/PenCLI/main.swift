@@ -161,6 +161,7 @@ func run() throws {
               penconvert formats
               penconvert identify <源包或文件夹… | --paths-stdin>
               penconvert convert-selected <目标格式或a8s-game> <存放目录> [转换选项] -- <源包或文件夹…>
+              penconvert convert-selected babybus-g3 <存放目录> -- <源包或文件夹…>  （宝宝巴士 G3，BNF v11，免模板）
               penconvert convert-as <源包> <目标格式> <输出> [--source-format 格式] [--template 文件] [--source-template 文件] [--cover 码] [--book-id 书号] [--revision 版本] [--oid-map JSON] [--allow-lossy] [--normalize-channels]
               penconvert make-package <自制书清单.json> <输出.penpkg>
               penconvert inspect-package <源包> [--source-format 格式] [--source-template GMV] [--oid-map JSON]

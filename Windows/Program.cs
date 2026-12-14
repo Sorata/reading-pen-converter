@@ -357,8 +357,10 @@ internal sealed class MainWindow : Form
         status.Text = rows.Count == 0 ? "请添加点读包或文件夹"
             : !hasSource ? "未识别到可转换的点读包"
             : !selected ? $"已识别 {Sources.Count(s => s.Identification != null)} / {rows.Count} 个，请选择目标格式"
+            : Target.ID == "gmv" && options.Template.Length == 0 ? "GMV 需要 .gmv 模板和书号。G3 请选「宝宝巴士 G3（BNF v11）」。"
             : required && options.Template.Length == 0 ? "请选择" + Target.TemplateTitle
             : destination.TextLength == 0 ? "请选择存放目录"
+            : Target.ID == "babybus-g3" ? "G3 使用 .bnf，无需模板。书号留空可逐本自动分配。"
             : $"准备转换 {rows.Count} 个文件";
     }
 
@@ -447,7 +449,7 @@ internal sealed class MainWindow : Form
             status.Text = $"转换结束 · 成功 {result.Succeeded} 个 · 失败 {result.Failed} 个";
             if (result.Isolated)
             {
-                const string reminder = "码段重叠的包请分开安装";
+                const string reminder = "有冲突的包请分开安装";
                 status.Text += " · " + reminder;
                 if (!result.Message.Contains(reminder)) AppendLog(reminder);
             }

@@ -9,7 +9,8 @@ var targets: [Target] = [
         publicHeadersPath: "include",
         linkerSettings: [.linkedLibrary("bcrypt", .when(platforms: [.windows]))]
     ),
-    .target(name: "PenCore", dependencies: ["CMP3Decoder"]),
+    .target(name: "PenCore", dependencies: ["CMP3Decoder"],
+            resources: [.embedInCode("Resources/BabyBusG3.header")]),
     .executableTarget(name: "PenCLI", dependencies: ["PenCore"])
 ]
 

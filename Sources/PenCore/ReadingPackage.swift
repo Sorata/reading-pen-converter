@@ -28,8 +28,11 @@ public struct ReadingPackage: Codable, Equatable, Sendable {
     }
 
     public enum Format: String, CaseIterable, Codable, Sendable {
-        case penpkg, bnl, bnf, nob, nod, t6nod, gmv, bxl, dab, dar, das, unb
+        case penpkg, bnl
+        case babyBusG3 = "babybus-g3"
+        case gmv, bnf
         case bnf10 = "bnf-v10"
+        case nob, nod, t6nod, bxl, dab, dar, das, unb
         case dab3 = "dab-v3"
         case piyoBNL = "piyo-bnl"
 
@@ -44,11 +47,11 @@ public struct ReadingPackage: Codable, Equatable, Sendable {
             switch self {
             case .bnl, .bnf, .bnf10, .t6nod, .gmv: return .required
             case .bxl, .piyoBNL, .dar, .das, .unb: return .sourceOrTemplate
-            case .penpkg, .nob, .nod, .dab, .dab3: return .none
+            case .penpkg, .babyBusG3, .nob, .nod, .dab, .dab3: return .none
             }
         }
 
-        public var supportsBookID: Bool { [.penpkg, .nod, .t6nod, .gmv].contains(self) }
+        public var supportsBookID: Bool { [.penpkg, .babyBusG3, .nod, .t6nod, .gmv].contains(self) }
         public var supportsRevision: Bool { self == .penpkg || self == .gmv }
 
         /// An installed DAS may impose additional restrictions from its template.
@@ -60,7 +63,7 @@ public struct ReadingPackage: Codable, Equatable, Sendable {
             switch self {
             case .piyoBNL: return "bnl"
             case .t6nod: return "nod"
-            case .bnf10: return "bnf"
+            case .bnf10, .babyBusG3: return "bnf"
             case .dab3: return "dab"
             default: return rawValue
             }

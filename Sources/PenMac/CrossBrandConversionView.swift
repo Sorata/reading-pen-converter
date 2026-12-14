@@ -9,12 +9,13 @@ extension ReadingPackage.Format {
         switch self {
         case .penpkg: "点读中间包 (.penpkg)"
         case .bnl: "毛毛虫 BNL"
-        case .bnf: "BNF v11"
-        case .bnf10: "BNF v10"
+        case .babyBusG3: "宝宝巴士 G3（BNF v11）"
+        case .bnf: "通用 BNF v11"
+        case .bnf10: "BNF v10（低位码）"
         case .nob: "小蝌蚪 A8S 普通点读 NOB"
         case .nod: "开放 NOD"
         case .t6nod: "小蝌蚪 T6 NOD"
-        case .gmv: "宝宝巴士 GMV"
+        case .gmv: "宝宝巴士 GMV（需 GMV 模板）"
         case .bxl: "小猴皮皮 BXL"
         case .piyoBNL: "小猴皮皮 BNL"
         case .dab: "小达人 DAB v2"
@@ -60,7 +61,7 @@ struct ConversionSettings: Sendable, Equatable {
             }
             return result
         }
-        options.template = template ?? Self.bundled(format)
+        if format.targetTemplatePolicy != .none { options.template = template ?? Self.bundled(format) }
         if hasGMV { options.sourceTemplate = sourceTemplate }
         if format.storesCoverOIDs { options.coverOID = try number(cover, "封面点读码") }
         if format.supportsBookID { options.bookID = try number(bookID, "本地书号") }
@@ -171,7 +172,9 @@ private struct OptionsView: View {
                 LabeledContent("封面点读码") { TextField("自动读取", text: $model.settings.cover) }
             }
             if format.supportsBookID {
-                LabeledContent("本地书号") { TextField("自动读取", text: $model.settings.bookID) }
+                LabeledContent("本地书号") {
+                    TextField(format == .babyBusG3 ? "留空逐本自动分配" : "自动读取", text: $model.settings.bookID)
+                }
             }
             if format != .penpkg {
                 Toggle("允许降级（简化不支持的播放方式或互动）", isOn: $model.settings.allowLossy)
@@ -180,7 +183,9 @@ private struct OptionsView: View {
                         .disabled(!model.settings.allowLossy)
                 }
             }
-            Text("选项应用于本批次的全部文件。留空时优先使用源包信息。")
+            Text(format == .babyBusG3
+                 ? "批量转换请留空书号。保留输出文件名末尾的 _114_书号.bnf，复制到笔上时只需 .bnf 文件。"
+                 : "选项应用于本批次的全部文件。留空时优先使用源包信息。")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Button("恢复默认") { model.settings = ConversionSettings() }

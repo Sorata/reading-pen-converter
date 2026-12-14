@@ -201,6 +201,30 @@ try {
             -not (Test-Path -LiteralPath $events[-1].logPath -PathType Leaf)) {
             throw 'The packaged converter failed the GUI conversion and log check.'
         }
+        # This must also work for -SkipTemplates. G3 uses an embedded prefix.
+        $g3Manifest = Join-Path $stage 'g3.json'
+        $g3Book = Join-Path $stage 'g3.penpkg'
+        $g3Model = @{
+            title = $bookTitle
+            points = @(
+                @{ oid = 71211; files = @('tone.mp3') }
+                @{ oid = 71213; files = @('tone.mp3') }
+            )
+        }
+        [IO.File]::WriteAllText($g3Manifest, ($g3Model | ConvertTo-Json -Depth 5 -Compress), [Text.UTF8Encoding]::new($false))
+        $null = Invoke-Native $converter @('make-package', $g3Manifest, $g3Book)
+        $g3Queue = ConvertTo-Json -InputObject @($g3Book) -Compress
+        $g3Events = @($g3Queue | & $converter 'convert-selected' 'babybus-g3' $emptyBooks '--paths-stdin' |
+            ForEach-Object { $_ | ConvertFrom-Json })
+        if ($LASTEXITCODE -ne 0 -or $g3Events[-1].succeeded -ne 1 -or $g3Events[-1].failed -ne 0) {
+            throw 'The packaged converter failed the template-free BabyBus G3 conversion.'
+        }
+        $g3File = $g3Events[-1].outputs[0]
+        $g3 = Invoke-Native $converter @('inspect-package', $g3File) | Out-String | ConvertFrom-Json
+        if ($g3.format -ne 'babybus-g3' -or $g3File -notlike "*_114_$($g3.bookID).bnf" -or
+            $g3.points.Count -ne 2 -or $g3.points[0].oid -ne 71211 -or $g3.points[1].oid -ne 71213) {
+            throw 'The BabyBus G3 package did not preserve the sparse low codes or local book number.'
+        }
     } finally {
         [Console]::OutputEncoding = $consoleEncoding
         $OutputEncoding = $pipeEncoding

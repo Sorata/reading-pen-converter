@@ -3,6 +3,7 @@ import Foundation
 /// A decoded BNF directory. Unknown header bytes and command fields are retained
 /// in the original package; a same-layout edit never synthesizes a new header.
 public struct BNFBook: Sendable {
+    static let rangeMarker = Data([0,2,1,0,0,0,0xf8,3,0,0,8,0,0,0])
     public struct Layout: Sendable {
         public let bodyStart: Int
         public let commandOrigin: Int
@@ -44,7 +45,7 @@ public struct BNFBook: Sendable {
     public let media: [Media]
     public let commands: [Command]
     private let original: Data
-    private let codec: BNFCodec
+    let codec: BNFCodec
 
     public var sourceSHA256: String { original.sha256 }
     public init(data: Data) throws {
@@ -63,8 +64,7 @@ public struct BNFBook: Sendable {
         }
         let reader = BNFDirectoryReader(data: data, codec: codec)
         let rangeBase = layout.bodyStart + Int(try reader.read(layout.bodyStart, 2).u16(0))
-        let marker = Data([0,2,1,0,0,0,0xf8,3,0,0,8,0,0,0])
-        guard try reader.read(rangeBase, 14) == marker else {
+        guard try reader.read(rangeBase, 14) == Self.rangeMarker else {
             throw PenError.invalid("BNF 点读码范围目录标记不受支持。")
         }
         let rangeCount = Int(try reader.read(rangeBase + 14, 2).u16(0))
@@ -193,11 +193,15 @@ public struct BNFBook: Sendable {
     /// Returns only the verified MPEG stream, excluding metadata tags.
     /// APE/ID3v1 trailers and sector padding are excluded after validation.
     public func validatedAudio(at index: Int) throws -> Data {
+        try validatedAudio(at: index, includingTags: false)
+    }
+
+    func validatedAudio(at index: Int, includingTags: Bool) throws -> Data {
         let allocation = try decodedMediaAllocation(at: index)
         guard let bounds = try Self.strictAudioBounds(allocation) else {
             throw PenError.invalid("BNF 媒体 \(index) 的音频结构或尾部格式未通过严格验证。")
         }
-        let audio = allocation.subdata(in: bounds.start..<bounds.end)
+        let audio = allocation.subdata(in: includingTags ? 0..<bounds.contentEnd : bounds.start..<bounds.end)
         _ = try MP3Decoder.validate(audio)
         return audio
     }
@@ -320,7 +324,7 @@ extension BNFBook {
         return manifest
     }
 
-    static func strictAudioBounds(_ data: Data) throws -> (start: Int, end: Int, frames: Int)? {
+    static func strictAudioBounds(_ data: Data) throws -> (start: Int, end: Int, frames: Int, contentEnd: Int)? {
         var cursor = 0
         if data.starts(with: [0x49, 0x44, 0x33]) {
             guard data.count >= 10, [2,3,4].contains(data[3]), data[6..<10].allSatisfy({ $0 < 128 }) else { return nil }
@@ -346,6 +350,6 @@ extension BNFBook {
         let padding = data[metadataEnd...]
         guard padding.count < BNFCodec.pageSize,
               padding.allSatisfy({ $0 == 0xff }) || padding.allSatisfy({ $0 == 0 }) else { return nil }
-        return (audioStart, frameEnd, frames)
+        return (audioStart, frameEnd, frames, metadataEnd)
     }
 }

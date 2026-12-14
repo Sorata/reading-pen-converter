@@ -117,7 +117,7 @@ struct ContentView: View {
                 if input.identification?.format == .bnl {
                     Button("导出音频与点读码…") { model.extractBNL(source) }
                     Button("从音频目录重建原包…") { model.rebuildBNL(source) }
-                } else if let format = input.identification?.format, [.bnf, .bnf10].contains(format) {
+                } else if input.identification?.format.fileExtension == "bnf" {
                     Button("导出音频与点读码…") { model.extractBNF(source) }
                 }
             } label: { Label("更多操作", systemImage: "ellipsis.circle") }
@@ -144,7 +144,7 @@ struct ContentView: View {
                 Label("成功 \(result.succeeded) 个，失败 \(result.failed) 个",
                       systemImage: result.failed == 0 ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                     .foregroundStyle(result.failed == 0 ? Color.green : Color.orange)
-                if result.isolated { Text("码段重叠的包请分开安装").font(.caption) }
+                if result.isolated { Text("有冲突的包请分开安装").font(.caption) }
             }
             if let folder = model.lastDirectory {
                 Button("打开存放目录") { NSWorkspace.shared.open(folder) }
@@ -155,11 +155,15 @@ struct ContentView: View {
             Text("有文件未能识别，其他文件仍可转换。").foregroundStyle(.secondary)
         } else if model.format == .nob && model.inputs.contains(where: { $0.identification?.requiresGameExport == true }) {
             Text("如需保留游戏，请选择 A8S 保留游戏与听写。").foregroundStyle(.secondary)
+        } else if model.format == .babyBusG3 {
+            Text("G3 使用 .bnf，无需模板。书号留空可逐本自动分配。").foregroundStyle(.secondary)
+        } else if model.format == .gmv {
+            Text("GMV 需要 .gmv 模板和书号。G3 请选「宝宝巴士 G3（BNF v11）」。").foregroundStyle(.secondary)
         } else if model.needsTemplate && model.settings.template == nil {
             Text("请选择与目标笔兼容的原包作为模板。").foregroundStyle(.secondary)
         } else if model.format == .nod {
             Text("开放 NOD 需要封面码和书号，缺少时请在转换选项中填写。").foregroundStyle(.secondary)
-        } else if model.format == .t6nod || model.format == .gmv {
+        } else if model.format == .t6nod {
             Text("若源包没有书号，请在转换选项中填写可用书号。").foregroundStyle(.secondary)
         } else {
             Text("开始转换后会在存放目录保存日志。").foregroundStyle(.secondary)
