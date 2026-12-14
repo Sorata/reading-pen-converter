@@ -29,6 +29,17 @@ public enum PackageConflicts {
                 self.init(name: name, oid3BookCode: .max, registrationRanges: [])
                 return
             }
+            // This selector block is not a public book range. Only exclude
+            // it after verifying the encrypted selector base, both control
+            // rows, every intervening flag and the full high registration.
+            if book.ranges.first?.start == 100, book.ranges.first?.end == 200,
+               try data.u16(0xd4) == 1, try data.u32(0xd6) >= 100_000 {
+                try BNFTemplateProfile.validateSpacedSelectorsForRegistration(data, book: book)
+                try self.init(name: name, header: data, bodyRanges: book.ranges.dropFirst().map {
+                    Interval(start: $0.start, end: $0.end)
+                })
+                return
+            }
             if book.ranges.contains(where: { $0.start <= 2 }) {
                 // Exclusion is valid only for the fully audited group/bank selector profile.
                 try BNFTemplateProfile.validate(data)

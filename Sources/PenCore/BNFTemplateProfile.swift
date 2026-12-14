@@ -45,10 +45,21 @@ public enum BNFTemplateProfile {
 
     public static func validate(_ data: Data) throws {
         let data = Data(data)
+        try validateSingleGroup(data, book: BNFBook(data: data), selectors: 1...2)
+    }
+
+    /// Some existing v11 books put the group and bank selectors at 100
+    /// and 200. This is a read-only registration check. The writer and
+    /// audio importer must still require the original 1/2 template.
+    static func validateSpacedSelectorsForRegistration(_ data: Data, book: BNFBook) throws {
+        try validateSingleGroup(data, book: book, selectors: 100...200)
+    }
+
+    private static func validateSingleGroup(_ data: Data, book: BNFBook, selectors: ClosedRange<UInt32>) throws {
         func fail() -> PenError { .invalid("BNF 模板不符合已验证的 v11 单组单 bank 条件；不能安全重建布局。") }
         guard data.count >= 512, try data.u16(0) == 11,
               try data.u32(8) == .max, try data.u32(12) == .max else { throw fail() }
-        let codec = try BNFCodec(fileHeader: data), book = try BNFBook(data: data)
+        let codec = book.codec
         let pointer = try codec.headerBlock(data.subdata(in: 16..<32), decrypt: true)
         let firstBase = Int(try pointer.u16(0))
         guard firstBase >= 512, firstBase <= data.count - 512 else { throw fail() }
@@ -64,7 +75,7 @@ public enum BNFTemplateProfile {
         func field32(_ p: Int) throws -> UInt32 { try header.u32(p) &- key }
         guard try field16(4) == 1, try field16(0x62) == 12,
               try field16(0x15c) == 1, try field16(0x15e) == 0,
-              try field32(0x68) == 1 else { throw fail() }
+              try field32(0x68) == selectors.lowerBound else { throw fail() }
         for p in [0xc,0x14,0x18,0x20,0x64,0x6c] {
             guard try field32(p) == .max else { throw fail() }
         }
@@ -72,18 +83,21 @@ public enum BNFTemplateProfile {
         let body = try codec.decodePage(data.subdata(in: start..<start+512), absoluteOffset: start)
         guard try body.u16(0) == 512, try body.u16(2) == 0x6666,
               try body.u32(4) == .max, try body.u16(8) == .max,
-              book.ranges.count == 2, book.ranges[0].start == 1, book.ranges[0].end == 2,
+              book.ranges.count == 2, book.ranges[0].start == selectors.lowerBound,
+              book.ranges[0].end == selectors.upperBound,
               book.ranges[1].start >= 100000,
               try data.u16(0xd4) == 1, try data.u32(0xd6) == book.ranges[1].start,
               try data.u32(0xda) == book.ranges[1].end,
-              book.commands.count >= 4 else { throw fail() }
+              book.commands.count >= selectors.count + 2 else { throw fail() }
         // BNFBook also validates this preamble; keep the template contract explicit.
         let rangePage = try codec.decodePage(data.subdata(in: start+512..<start+1024), absoluteOffset: start+512)
         guard rangePage.prefix(14) == BNFBook.rangeMarker else { throw fail() }
         // The two actual selector rows, including opaque fields, must match.
-        for (index, type) in [(0, UInt16(30)), (1, UInt16(3))] {
+        let last = selectors.count - 1
+        guard book.commands[1..<last].allSatisfy(\.isHighFlagged) else { throw fail() }
+        for (index, type) in [(0, UInt16(30)), (last, UInt16(3))] {
             let row = book.commands[index]
-            guard row.oid == UInt32(index + 1), row.type == type,
+            guard row.oid == selectors.lowerBound + UInt32(index), row.type == type,
                   row.reference == .max, row.randomWord == .max, row.trailingWord == 0 else { throw fail() }
         }
         guard let end = book.commands.last, end.oid == nil, end.type == 10,

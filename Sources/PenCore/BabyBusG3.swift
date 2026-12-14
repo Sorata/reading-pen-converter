@@ -30,11 +30,13 @@ enum BabyBusG3 {
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey]
         let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys))
         for file in files where file.pathExtension.lowercased() == "bnf" {
-            let values = try file.resourceValues(forKeys: keys)
-            guard values.isRegularFile == true, values.isSymbolicLink != true else { continue }
-            let handle = try FileHandle(forReadingFrom: file)
+            // A file we cannot read here still goes through the mandatory
+            // save-time check, which can isolate the output in a session.
+            guard let values = try? file.resourceValues(forKeys: keys),
+                  values.isRegularFile == true, values.isSymbolicLink != true,
+                  let handle = try? FileHandle(forReadingFrom: file) else { continue }
             defer { try? handle.close() }
-            if let prefix = try handle.read(upToCount: 512), hasSignature(prefix), let id = try? prefix.u32(0xee) {
+            if let prefix = try? handle.read(upToCount: 512), hasSignature(prefix), let id = try? prefix.u32(0xee) {
                 reserved.insert(id)
             }
         }

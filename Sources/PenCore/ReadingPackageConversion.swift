@@ -244,12 +244,20 @@ public enum ReadingPackageConversion {
         options.progress?("回读通过，正在保存点读包和转换报告…")
         do {
             return try save(destination)
-        } catch PenError.registrationConflict(let reason) {
-            // A session can isolate already-verified output. An explicit file
-            // destination always stays strict, as do all other validation errors.
-            guard let onConflict else { throw PenError.registrationConflict(reason) }
+        } catch let issue as PenError {
+            // Only a session may isolate already-verified output. Never
+            // suppress candidate validation or change an explicit file path.
+            guard let onConflict else { throw issue }
+            let warning: String
+            switch issue {
+            case .registrationConflict(let reason):
+                warning = "检测到冲突，已改用独立子目录。请分开安装冲突的书。\(reason)"
+            case .unverifiableBNFSibling:
+                warning = "\(issue.localizedDescription) 已改用独立子目录，核实前请分开安装。"
+            case .invalid:
+                throw issue
+            }
             let separate = try onConflict(destination)
-            let warning = "检测到冲突，已改用独立子目录。请分开安装冲突的书。\(reason)"
             notes.append(warning)
             options.progress?(warning)
             return try save(separate)

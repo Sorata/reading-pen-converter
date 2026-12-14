@@ -225,6 +225,25 @@ try {
             $g3.points.Count -ne 2 -or $g3.points[0].oid -ne 71211 -or $g3.points[1].oid -ne 71213) {
             throw 'The BabyBus G3 package did not preserve the sparse low codes or local book number.'
         }
+        # An unreadable neighbor must not abort the GUI queue or be silently
+        # ignored. The verified book and receipt belong in a new directory.
+        $mixedBooks = Join-Path $stage 'mixed-books'
+        $null = New-Item -ItemType Directory -Path $mixedBooks
+        $oldFile = Join-Path $mixedBooks 'legacy.BNF'
+        [IO.File]::WriteAllBytes($oldFile, [byte[]](1, 2, 3))
+        $retry = @($g3Queue | & $converter 'convert-selected' 'babybus-g3' $mixedBooks '--paths-stdin' |
+            ForEach-Object { $_ | ConvertFrom-Json })
+        if ($LASTEXITCODE -ne 0 -or $retry[-1].succeeded -ne 1 -or $retry[-1].failed -ne 0 -or
+            -not $retry[-1].isolated) {
+            throw 'The packaged converter could not isolate a book with an unverifiable BNF neighbor.'
+        }
+        $isolated = $retry[-1].outputs[0]
+        if ((Split-Path -Parent (Split-Path -Parent $isolated)) -ne $mixedBooks -or
+            (Get-FileHash -LiteralPath $isolated).Hash -ne (Get-FileHash -LiteralPath $g3File).Hash -or
+            -not ([IO.File]::ReadAllText("$isolated.conversion.json")).Contains('legacy.BNF') -or
+            [BitConverter]::ToString([IO.File]::ReadAllBytes($oldFile)) -ne '01-02-03') {
+            throw 'The isolated package, receipt or existing BNF file failed the integrity check.'
+        }
     } finally {
         [Console]::OutputEncoding = $consoleEncoding
         $OutputEncoding = $pipeEncoding

@@ -15,18 +15,20 @@ public enum ConversionFiles {
         }
         if checkRegistrations && destination.pathExtension.lowercased() == "bnf" {
             let candidate = try PackageConflicts.Package(name: destination.lastPathComponent, data: data)
-            let siblings = try fm.contentsOfDirectory(at: destination.deletingLastPathComponent(), includingPropertiesForKeys: [.isRegularFileKey])
+            let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey]
+            let siblings = try fm.contentsOfDirectory(at: destination.deletingLastPathComponent(), includingPropertiesForKeys: Array(keys))
                 .filter { $0.pathExtension.lowercased() == "bnf" }.sorted { $0.path < $1.path }
             for sibling in siblings {
                 let existing: PackageConflicts.Package
                 do {
-                    guard try sibling.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
-                        throw PenError.invalid("不是普通文件")
+                    let values = try sibling.resourceValues(forKeys: keys)
+                    guard values.isRegularFile == true, values.isSymbolicLink != true else {
+                        throw PenError.invalid("仅检查普通文件，无法核对链接或目录。")
                     }
                     existing = try .init(name: sibling.lastPathComponent, data: Data(contentsOf: sibling, options: .mappedIfSafe))
                 } catch {
                     if skipUnverifiableSiblings { continue }
-                    throw PenError.invalid("无法完成同目录 BNF 冲突检查：\(sibling.lastPathComponent)：\(error.localizedDescription)。请使用可完整检查的输出目录。")
+                    throw PenError.unverifiableBNFSibling(name: sibling.lastPathComponent, reason: error.localizedDescription)
                 }
                 if let conflict = PackageConflicts.detect([existing, candidate]).first {
                     if conflict.kind == .babyBusBookIDDuplicate {

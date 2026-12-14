@@ -150,4 +150,131 @@ final class BabyBusG3Tests: XCTestCase {
         XCTAssertThrowsError(try make([71211], id: .max))
         XCTAssertThrowsError(try make([71211, 71211]))
     }
+
+    func testSpacedV11SelectorsDoNotPreventSavingUnrelatedG3Book() throws {
+        // Synthesize a v11 sibling with selectors at 100 and 200, 99
+        // flagged rows, and one registered audio point. No external book.
+        var data = try make(Array(UInt32(100000)...100101))
+        let book = try BNFBook(data: data)
+        let codec = book.codec
+        func put(_ word: UInt32, in bytes: inout Data, at offset: Int) {
+            for i in 0..<4 { bytes[offset+i] = UInt8(truncatingIfNeeded: word >> (8*i)) }
+        }
+        data[2] ^= 1
+        put(100101, in: &data, at: 0xd6)
+        let pointer = try codec.headerBlock(data.readingSlice(16, 16), decrypt: true)
+        let base = Int(try pointer.u16(0))
+        let first = try codec.headerBlock(data.readingSlice(base, 512), decrypt: true)
+        let second = base + Int(try first.u16(0))
+        var header = try codec.headerBlock(data.readingSlice(second, 512), decrypt: true)
+        put(try header.u32(0x68) &+ 99, in: &header, at: 0x68)
+        data.replaceSubrange(second..<second+512, with: try codec.headerBlock(header, decrypt: false))
+        let directory = book.layout.bodyStart + 512, commands = book.layout.commandOrigin
+        let end = book.layout.mediaTableOrigin
+        func encode(_ bytes: Data) throws -> Data {
+            var output = data
+            for offset in stride(from: directory, to: end, by: 512) {
+                let page = try bytes.readingSlice(offset-directory, 512)
+                output.replaceSubrange(offset..<offset+512, with: try codec.encodePage(page, absoluteOffset: offset))
+            }
+            return output
+        }
+        var plain = Data()
+        for offset in stride(from: directory, to: end, by: 512) {
+            plain.append(try codec.decodePage(data.readingSlice(offset, 512), absoluteOffset: offset))
+        }
+        plain[14] = 2
+        put(100, in: &plain, at: 16)
+        put(200, in: &plain, at: 20)
+        put(100101, in: &plain, at: 24)
+        put(100101, in: &plain, at: 28)
+        let start = commands - directory
+        for i in 1..<100 { plain[start + 12*i + 1] |= 0x80 }
+        for (index, type) in [(0, UInt8(30)), (100, UInt8(3))] {
+            let row = start + index*12
+            plain.replaceSubrange(row..<row+12, with: Data([type, 0]) + Data(repeating: 0xff, count: 8) + Data([0, 0]))
+        }
+        let sibling = try encode(plain)
+        let registration = try PackageConflicts.Package(name: "test", data: sibling)
+        XCTAssertEqual(registration.registrationRanges, [.init(start: 100101, end: 100101)])
+        XCTAssertThrowsError(try BNFTemplateProfile.validate(sibling))
+        let dir = try folder()
+        try sibling.write(to: dir.appendingPathComponent("其他书.bnf"))
+        let output = dir.appendingPathComponent("G3.bnf")
+        try ConversionFiles.save(make([71211, 71213]), report: ["test": true], to: output)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: output.path))
+        let overlap = dir.appendingPathComponent("重叠.bnf")
+        XCTAssertThrowsError(try ConversionFiles.save(make([100101], id: 9602), report: ["test": true], to: overlap)) {
+            guard case PenError.registrationConflict = $0 else { return XCTFail($0.localizedDescription) }
+        }
+        for index in [start + 2, start + 12*100 + 10, start + 12*50 + 1] {
+            var altered = plain
+            altered[index] ^= 0x80
+            XCTAssertThrowsError(try PackageConflicts.Package(name: "changed", data: encode(altered)))
+        }
+    }
+
+    func testUnverifiableNeighborIsIsolatedOnlyForSessionOutputs() throws {
+        let dir = try folder()
+        let neighbor = dir.appendingPathComponent("已有书.BNF")
+        var damaged = try make([91000])
+        damaged[0xda] ^= 1
+        try damaged.write(to: neighbor)
+        let source = dir.appendingPathComponent("新书.penpkg")
+        let book = ReadingPackage(title: "新书", points: [.init(oid: 71211, tracks: [0])], audio: [tone])
+        try ReadingPackageConversion.encode(book).write(to: source)
+        let explicit = dir.appendingPathComponent("指定名称.bnf")
+        XCTAssertThrowsError(try ReadingPackageConversion.convert(source, to: explicit, as: target, options: .init())) {
+            guard case PenError.unverifiableBNFSibling(let name, _) = $0 else { return XCTFail($0.localizedDescription) }
+            XCTAssertEqual(name, neighbor.lastPathComponent)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: explicit.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: explicit.path + ".conversion.json"))
+        var paths = Set<String>()
+        for _ in 0..<2 {
+            let result = try ConversionSession.run(ConversionSession.identify([source]), target: target.rawValue,
+                                                   directory: dir, options: .init()) { _ in }
+            XCTAssertTrue(result.isolated)
+            XCTAssertEqual(result.succeeded, 1)
+            XCTAssertEqual(result.failed, 0)
+            let path = try XCTUnwrap(result.outputs.first)
+            XCTAssertTrue(paths.insert(path).inserted)
+            let output = URL(fileURLWithPath: path)
+            XCTAssertEqual(output.deletingLastPathComponent().deletingLastPathComponent().path, dir.path)
+            XCTAssertEqual(try ReadingPackageConversion.read(output).points, book.points)
+            let receipt = try String(contentsOfFile: path + ".conversion.json", encoding: .utf8)
+            let log = try String(contentsOfFile: XCTUnwrap(result.logPath), encoding: .utf8)
+            for text in [receipt, log] {
+                XCTAssertTrue(text.contains(neighbor.lastPathComponent))
+                XCTAssertTrue(text.contains("核实前请分开安装"))
+                XCTAssertFalse(text.contains("检测到冲突"))
+                XCTAssertFalse(text.contains("。。"))
+            }
+        }
+        XCTAssertEqual(try Data(contentsOf: neighbor), damaged)
+    }
+
+    func testConflictingG3RegistrationIsStillIsolatedAndSourceErrorsStillFail() throws {
+        let dir = try folder()
+        let neighbor = dir.appendingPathComponent("已登记.bnf")
+        let existing = try make([71211, 71213])
+        try existing.write(to: neighbor)
+        let sources = try [UInt32(71212), 2].map { code in
+            let url = dir.appendingPathComponent("\(code).penpkg")
+            let book = ReadingPackage(title: "测试", points: [.init(oid: code, tracks: [0])], audio: [tone])
+            try ReadingPackageConversion.encode(book).write(to: url)
+            return url
+        }
+        let result = try ConversionSession.run(ConversionSession.identify(sources), target: target.rawValue,
+                                               directory: dir, options: .init()) { _ in }
+        XCTAssertEqual(result.succeeded, 1)
+        XCTAssertEqual(result.failed, 1)
+        XCTAssertTrue(result.isolated)
+        let output = try XCTUnwrap(result.outputs.first)
+        XCTAssertEqual(try ReadingPackageConversion.read(URL(fileURLWithPath: output)).points.map(\.oid), [71212])
+        let report = try String(contentsOfFile: output + ".conversion.json", encoding: .utf8)
+        XCTAssertTrue(report.contains("点读码冲突"))
+        XCTAssertFalse(report.contains("无法核对"))
+        XCTAssertEqual(try Data(contentsOf: neighbor), existing)
+    }
 }

@@ -8,10 +8,13 @@ import CryptoKit
 public enum PenError: Error, LocalizedError, Sendable {
     case invalid(String)
     case registrationConflict(String)
+    case unverifiableBNFSibling(name: String, reason: String)
 
     public var errorDescription: String? {
         switch self {
         case .invalid(let message), .registrationConflict(let message): return message
+        case .unverifiableBNFSibling(let name, let reason):
+            return "无法核对同目录 BNF「\(name)」的登记信息。\(reason)"
         }
     }
 }

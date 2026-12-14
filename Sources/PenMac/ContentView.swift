@@ -144,7 +144,7 @@ struct ContentView: View {
                 Label("成功 \(result.succeeded) 个，失败 \(result.failed) 个",
                       systemImage: result.failed == 0 ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                     .foregroundStyle(result.failed == 0 ? Color.green : Color.orange)
-                if result.isolated { Text("有冲突的包请分开安装").font(.caption) }
+                if result.isolated { Text("标为「单独安装」的包请分开安装").font(.caption) }
             }
             if let folder = model.lastDirectory {
                 Button("打开存放目录") { NSWorkspace.shared.open(folder) }

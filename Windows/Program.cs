@@ -449,7 +449,7 @@ internal sealed class MainWindow : Form
             status.Text = $"转换结束 · 成功 {result.Succeeded} 个 · 失败 {result.Failed} 个";
             if (result.Isolated)
             {
-                const string reminder = "有冲突的包请分开安装";
+                const string reminder = "标为「单独安装」的包请分开安装";
                 status.Text += " · " + reminder;
                 if (!result.Message.Contains(reminder)) AppendLog(reminder);
             }

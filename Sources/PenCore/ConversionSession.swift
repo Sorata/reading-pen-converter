@@ -159,7 +159,7 @@ public enum ConversionSession {
             }
         }
         let elapsed = String(format: "%.1f", Date().timeIntervalSince(started))
-        let warning = isolatedCount == 0 ? "" : " · \(isolatedCount) 个包已单独保存，有冲突的包请分开安装"
+        let warning = isolatedCount == 0 ? "" : " · \(isolatedCount) 个包已单独保存，请分开安装"
         return log.emit("summary", "转换完成 · 成功 \(successes) 个 · 失败 \(failures) 个 · 输出 \(saved.count) 个包 · 用时 \(elapsed) 秒\(warning)",
                         outputs: saved, succeeded: successes, failed: failures, isolated: isolatedCount > 0)
     }
