@@ -365,6 +365,9 @@ internal sealed class MainWindow : Form
         templateTitle.Text = template.AccessibleName = Target.TemplateTitle;
         templateTitle.Visible = template.Visible = pickTemplate.Visible = required;
         template.Text = options.Template;
+        settings.RowStyles[3] = showAllowLossy
+            ? new RowStyle(SizeType.AutoSize)
+            : new RowStyle(SizeType.Absolute, 0);
         allowLossyTitle.Visible = allowLossy.Visible = showAllowLossy;
         if (allowLossy.Checked != options.AllowLossy)
         {
@@ -386,7 +389,7 @@ internal sealed class MainWindow : Form
             : required && options.Template.Length == 0 ? "请选择" + Target.TemplateTitle
             : destination.TextLength == 0 ? "请选择存放目录"
             : Target.ID == "babybus-g3" ? hasCIT
-                ? "G3 使用 .bnf，无需模板。书号留空可逐本自动分配；CIT 静音占位需勾选「允许降级」。"
+                ? "G3 使用 .bnf，无需模板。书号留空可逐本自动分配；CIT 静音占位或封面转普通点需勾选「允许降级」。"
                 : "G3 使用 .bnf，无需模板。书号留空可逐本自动分配。"
             : $"准备转换 {rows.Count} 个文件";
     }
