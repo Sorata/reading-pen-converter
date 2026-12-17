@@ -20,6 +20,7 @@ extension ReadingPackage.Format {
         case .piyoBNL: "小猴皮皮 BNL"
         case .dab: "小达人 DAB v2"
         case .dab3: "小达人 DAB v3（双音轨）"
+        case .cit: "小叶子 CIT"
         case .dar, .das, .unb: "小达人 \(rawValue.uppercased())"
         }
     }
