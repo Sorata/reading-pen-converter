@@ -127,6 +127,13 @@ struct CrossBrandConversionView: View {
                     }
                 }
             }
+            if model.hasCIT, let format = model.format, format != .penpkg {
+                GridRow {
+                    Text("允许降级")
+                    Toggle("简化或跳过不支持的项，并在报告中列出", isOn: $model.settings.allowLossy)
+                        .toggleStyle(.checkbox)
+                }
+            }
             if let format = model.format, model.needsTemplate {
                 GridRow {
                     Text("目标模板")
