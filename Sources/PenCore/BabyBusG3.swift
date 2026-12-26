@@ -20,6 +20,26 @@ enum BabyBusG3 {
     // Local policy, not a firmware limit. 742, 743, 800 and 900 worked on one G3.
     static let automaticIDs: ClosedRange<UInt32> = 742...900
 
+    /// Inspect each CIT before deduplication. A measured map may move its system
+    /// codes into the body later, when all volumes' codes are available.
+    static func removeCITPlaceholders(from book: inout ReadingPackage, options: ReadingPackageConversion.Options,
+                                      changes: inout [String]) throws {
+        guard book.sourceFormat == .cit else { return }
+        let reserved = book.points.filter { $0.oid <= 2 && options.oidMap[$0.oid] == nil }
+        guard !reserved.isEmpty else { return }
+        for point in reserved {
+            guard !book.coverOIDs.contains(point.oid), !options.oidMap.values.contains(point.oid),
+                  try point.tracks.allSatisfy({ try MP3Decoder.validate(book.audio[$0]).isSilent }) else {
+                throw PenError.invalid("点读码 \(point.oid) 与宝宝巴士 G3 系统码冲突，请提供实测码表。")
+            }
+            guard options.allowLossy else {
+                throw PenError.invalid("点读码 \(point.oid) 是静音占位，与宝宝巴士 G3 系统码冲突。请允许降级以跳过该点，或提供实测码表。")
+            }
+            changes.append("已跳过与宝宝巴士 G3 系统码冲突的静音点 \(point.oid)，其全部解码采样均为零。")
+        }
+        book.points.removeAll { reserved.contains($0) }
+    }
+
     static func availableBookID(in directory: URL) throws -> UInt32 {
         var reserved = Set<UInt32>()
         // Read just one sector per sibling. ConversionFiles performs a full

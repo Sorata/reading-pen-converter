@@ -137,7 +137,7 @@ public enum ReadingPackageConversion {
     /// Resolve A8S cover and G3 book-number filenames from the same validated
     /// model that supplies the audio. This avoids reading a large source twice.
     static func convert(_ source: URL, as requested: Format, options: Options, directory: URL,
-                        merging: [URL]? = nil,
+                        merging: [ConversionSession.Input]? = nil,
                         onConflict: ((URL) throws -> URL)? = nil,
                         destinationForBook: (Format, UInt32?, UInt32?) throws -> URL) throws -> (url: URL, report: Report) {
         guard Format.outputFormats.contains(requested) else { throw PenError.invalid("小叶子 CIT 仅支持导入。") }
@@ -169,11 +169,12 @@ public enum ReadingPackageConversion {
         options.progress?("正在将源包读入中间模型并校验点读码和音频…")
         let data: Data
         let original: ReadingPackage
+        var changes: [String] = []
         if let title = options.mergeTitle {
             guard let merging, requested == .babyBusG3 else {
                 throw PenError.invalid("合订只适用于多文件 G3 转换。")
             }
-            (original, data) = try G3Merge.read(merging, title: title, options: options)
+            (original, data) = try G3Merge.read(merging, title: title, options: options, changes: &changes)
         } else {
             data = try Data(contentsOf: source, options: .mappedIfSafe)
             original = try read(data, suffix: source.pathExtension.lowercased(), title: source.deletingPathExtension().lastPathComponent,
@@ -181,7 +182,11 @@ public enum ReadingPackageConversion {
         }
         options.progress?("已读取 \(original.points.count) 个点位、\(original.audio.count) 段音频。")
         for note in original.importNotes ?? [] { options.progress?(note) }
-        var book = try original.remapping(options.oidMap)
+        var book = original
+        if target == .babyBusG3 {
+            try BabyBusG3.removeCITPlaceholders(from: &book, options: options, changes: &changes)
+        }
+        book = try book.remapping(options.oidMap)
         if let cover = options.coverOID {
             guard book.points.contains(where: { $0.oid == cover }) else {
                 throw PenError.invalid("指定封面码必须存在于转换后的点读码中。")
@@ -190,7 +195,6 @@ public enum ReadingPackageConversion {
         }
         if let id = options.bookID { book.bookID = id }
         if let revision = options.revision { book.revision = revision }
-        var changes: [String] = []
         if !options.oidMap.isEmpty { changes.append("已按实测码表重映射 \(options.oidMap.count) 个点读码。") }
         if options.coverOID != nil { changes.append("已按选项指定封面点读码。") }
         // Match the ordinary A8S exporter only for a plain Chomp book with
@@ -200,20 +204,6 @@ public enum ReadingPackageConversion {
            let code = book.points.lazy.filter({ $0.playback == .ordered }).map(\.oid).min() {
             book.coverOIDs = [code]
             changes.append("毛毛虫原书未标明封面，已自动选择最小的顺序播放点 \(code) 作为开书码，需在 A8S 上实测。")
-        }
-        if target == .babyBusG3, book.sourceFormat == .cit {
-            let reserved = book.points.filter { $0.oid <= 2 }
-            for point in reserved {
-                guard !book.coverOIDs.contains(point.oid), !options.oidMap.values.contains(point.oid),
-                      try point.tracks.allSatisfy({ try MP3Decoder.validate(book.audio[$0]).isSilent }) else {
-                    throw PenError.invalid("点读码 \(point.oid) 与宝宝巴士 G3 系统码冲突，请提供实测码表。")
-                }
-                guard options.allowLossy else {
-                    throw PenError.invalid("点读码 \(point.oid) 是静音占位，与宝宝巴士 G3 系统码冲突。请允许降级以跳过该点，或提供实测码表。")
-                }
-                changes.append("已跳过与宝宝巴士 G3 系统码冲突的静音点 \(point.oid)，其全部解码采样均为零。")
-            }
-            book.points.removeAll { $0.oid <= 2 }
         }
         if target == .babyBusG3, let code = book.points.map(\.oid).min() {
             let originalID = book.sourceFormat == .babyBusG3 ? book.bookID : nil

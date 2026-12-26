@@ -2,7 +2,8 @@ import Foundation
 
 enum G3Merge {
     /// Return the combined model and a manifest of the input hashes for the conversion report.
-    static func read(_ sources: [URL], title: String, options: ReadingPackageConversion.Options) throws
+    static func read(_ sources: [ConversionSession.Input], title: String, options: ReadingPackageConversion.Options,
+                     changes: inout [String]) throws
         -> (ReadingPackage, Data) {
         var media = ReadingAudioIndex()
         var points: [UInt32: ReadingPackage.Point] = [:]
@@ -12,7 +13,11 @@ enum G3Merge {
         var notes = ["合订报告的源摘要为各分册 SHA256 按输入顺序拼接后的 ASCII 文本摘要。"]
         var manifest = Data()
         var duplicates = 0
-        for url in sources {
+        for input in sources {
+            guard let info = input.identification, input.error == nil else {
+                throw PenError.invalid(input.error ?? "合订源文件无法识别。")
+            }
+            let url = URL(fileURLWithPath: input.path)
             let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
             guard values.isRegularFile == true, values.isSymbolicLink != true else {
                 throw PenError.invalid("合订源文件已变化，请重新添加。")
@@ -20,9 +25,12 @@ enum G3Merge {
             let name = url.lastPathComponent
             options.progress?("正在读取分册 \(name)")
             let bytes = try Data(contentsOf: url, options: .mappedIfSafe)
-            let book = try ReadingPackageConversion.read(bytes, suffix: url.pathExtension.lowercased(),
+            var book = try ReadingPackageConversion.read(bytes, suffix: url.pathExtension.lowercased(),
                 title: url.deletingPathExtension().lastPathComponent, sourceTemplate: options.sourceTemplate,
-                as: options.sourceFormat)
+                as: options.sourceFormat ?? info.format)
+            var skipped: [String] = []
+            try BabyBusG3.removeCITPlaceholders(from: &book, options: options, changes: &skipped)
+            changes += skipped.map { "\(name) · \($0)" }
             guard !book.points.isEmpty else { throw PenError.invalid("\(name) 没有可合订的音频点。") }
             if book.bnlGameContainer != nil, !options.allowLossy {
                 throw PenError.invalid("合订仅保留普通点读。含游戏的毛毛虫分册需要允许降级。")

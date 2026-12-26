@@ -105,6 +105,61 @@ final class PortableCITTests: XCTestCase {
         XCTAssertTrue(book.coverOIDs.isEmpty)
     }
 
+    func testMergeSkipsOnlyCITSilentPlaceholdersWithConsent() throws {
+        let dir = try folder(), cit = dir.appendingPathComponent("A.cit")
+        let intermediate = dir.appendingPathComponent("B.penpkg")
+        try sample([1: recording(silence), 4: recording(tone)]).write(to: cit)
+        let second = ReadingPackage(title: "B", sourceFormat: .cit,
+            points: [.init(oid: 2, tracks: [0]), .init(oid: 11, tracks: [1])], audio: [silence, tone])
+        try ReadingPackageConversion.encode(second).write(to: intermediate)
+        let inputs = ConversionSession.identify([cit, intermediate])
+        var options = ReadingPackageConversion.Options()
+        options.mergeTitle = "合订"
+        let refused = try ConversionSession.run(inputs, target: "babybus-g3", directory: dir, options: options) { _ in }
+        XCTAssertEqual(refused.failed, 2)
+        XCTAssertTrue(refused.outputs.isEmpty)
+        options.allowLossy = true
+        let result = try ConversionSession.run(inputs, target: "babybus-g3", directory: dir, options: options) { _ in }
+        XCTAssertEqual(result.succeeded, 2, result.message)
+        let output = URL(fileURLWithPath: try XCTUnwrap(result.outputs.first))
+        let book = try ReadingPackageConversion.read(output)
+        XCTAssertEqual(book.points.map(\.oid), [4, 10, 11])
+        XCTAssertEqual(book.audio, [tone])
+        let report = try JSONDecoder().decode(ReadingPackageConversion.Report.self,
+            from: Data(contentsOf: output.appendingPathExtension("conversion.json")))
+        XCTAssertTrue(report.changes.contains { $0.contains("A.cit") && $0.contains("静音点 1") })
+        XCTAssertTrue(report.changes.contains { $0.contains("B.penpkg") && $0.contains("静音点 2") })
+    }
+
+    func testMergePreservesMappedCITAndRejectsOtherReservedPoints() throws {
+        let dir = try folder(), cit = dir.appendingPathComponent("A.cit")
+        let other = dir.appendingPathComponent("B.penpkg")
+        try sample([1: recording(silence), 2: recording(tone)]).write(to: cit)
+        var second = ReadingPackage(title: "B", points: [.init(oid: 11, tracks: [0])], audio: [silence])
+        try ReadingPackageConversion.encode(second).write(to: other)
+        var options = ReadingPackageConversion.Options()
+        options.mergeTitle = "合订"
+        options.allowLossy = true
+        func run() throws -> ConversionSession.Event {
+            try ConversionSession.run(ConversionSession.identify([cit, other]), target: "babybus-g3",
+                                      directory: dir, options: options) { _ in }
+        }
+        let audible = try run()
+        XCTAssertEqual(audible.failed, 2)
+        XCTAssertTrue(audible.message.contains("点读码 2"), audible.message)
+        options.oidMap = [2: 4]
+        second.points.append(.init(oid: 1, tracks: [0]))
+        try ReadingPackageConversion.encode(second).write(to: other)
+        let reserved = try run()
+        XCTAssertEqual(reserved.failed, 2)
+        XCTAssertTrue(reserved.outputs.isEmpty)
+        options.oidMap = [1: 3, 2: 4]
+        let result = try run()
+        XCTAssertEqual(result.succeeded, 2, result.message)
+        let output = URL(fileURLWithPath: try XCTUnwrap(result.outputs.first))
+        XCTAssertEqual(try ReadingPackageConversion.read(output).points.map(\.oid), [3, 4, 10, 11])
+    }
+
     func testG3RequiresMappingForAudibleSystemCodes() throws {
         let dir = try folder(), source = dir.appendingPathComponent("book.cit")
         try sample([1: recording(silence), 2: recording(tone)]).write(to: source)

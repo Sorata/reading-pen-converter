@@ -105,12 +105,6 @@ public enum ConversionSession {
             let log = try Journal(directory: directory, total: inputs.count, onEvent: onEvent)
             log.emit("start", "正在合订 \(inputs.count) 本书 · \(name)")
             do {
-                let urls = try inputs.map { input -> URL in
-                    guard input.identification != nil, input.error == nil else {
-                        throw PenError.invalid(input.error ?? "合订源文件无法识别。")
-                    }
-                    return URL(fileURLWithPath: input.path)
-                }
                 var settings = options
                 settings.progress = { message in
                     log.emit("progress", message)
@@ -118,7 +112,7 @@ public enum ConversionSession {
                 }
                 let stem = directory.appendingPathComponent(name + ".penpkg")
                 let (url, report) = try ReadingPackageConversion.convert(
-                    stem, as: .babyBusG3, options: settings, directory: directory, merging: urls
+                    stem, as: .babyBusG3, options: settings, directory: directory, merging: inputs
                 ) { format, cover, id in
                     try destination(for: stem, format: format, directory: directory, cover: cover, bookID: id)
                 }
