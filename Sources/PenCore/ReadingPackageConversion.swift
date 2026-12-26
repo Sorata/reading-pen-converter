@@ -10,6 +10,8 @@ public enum ReadingPackageConversion {
         public var coverOID: UInt32?
         public var bookID: UInt32?
         public var revision: UInt32?
+        /// Nonempty only for an explicit multi-input G3 session.
+        public var mergeTitle: String?
         public var oidMap: [UInt32: UInt32] = [:]
         public var allowLossy = false
         public var normalizeChannels = false
@@ -135,6 +137,7 @@ public enum ReadingPackageConversion {
     /// Resolve A8S cover and G3 book-number filenames from the same validated
     /// model that supplies the audio. This avoids reading a large source twice.
     static func convert(_ source: URL, as requested: Format, options: Options, directory: URL,
+                        merging: [URL]? = nil,
                         onConflict: ((URL) throws -> URL)? = nil,
                         destinationForBook: (Format, UInt32?, UInt32?) throws -> URL) throws -> (url: URL, report: Report) {
         guard Format.outputFormats.contains(requested) else { throw PenError.invalid("小叶子 CIT 仅支持导入。") }
@@ -164,9 +167,18 @@ public enum ReadingPackageConversion {
             throw PenError.invalid("目标 \(target.rawValue) 需要已验证的本机模板文件。")
         }
         options.progress?("正在将源包读入中间模型并校验点读码和音频…")
-        let data = try Data(contentsOf: source, options: .mappedIfSafe)
-        let original = try read(data, suffix: source.pathExtension.lowercased(), title: source.deletingPathExtension().lastPathComponent,
+        let data: Data
+        let original: ReadingPackage
+        if let title = options.mergeTitle {
+            guard let merging, requested == .babyBusG3 else {
+                throw PenError.invalid("合订只适用于多文件 G3 转换。")
+            }
+            (original, data) = try G3Merge.read(merging, title: title, options: options)
+        } else {
+            data = try Data(contentsOf: source, options: .mappedIfSafe)
+            original = try read(data, suffix: source.pathExtension.lowercased(), title: source.deletingPathExtension().lastPathComponent,
                                 sourceTemplate: options.sourceTemplate, as: options.sourceFormat)
+        }
         options.progress?("已读取 \(original.points.count) 个点位、\(original.audio.count) 段音频。")
         for note in original.importNotes ?? [] { options.progress?(note) }
         var book = try original.remapping(options.oidMap)

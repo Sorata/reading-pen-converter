@@ -74,7 +74,7 @@ internal sealed record TargetFormat(string ID, string Extension, string Label)
 }
 
 internal sealed record ConversionOptions(string Template = "", string SourceTemplate = "", string Mapping = "",
-    string Cover = "", string BookID = "", bool AllowLossy = false)
+    string Cover = "", string BookID = "", bool AllowLossy = false, string MergeTitle = "")
 {
     public List<string> Arguments(TargetFormat target, string folder)
     {
@@ -91,6 +91,7 @@ internal sealed record ConversionOptions(string Template = "", string SourceTemp
         Add("--oid-map", Mapping);
         if (target.HasCover) Add("--cover", Cover);
         if (target.HasBookID) Add("--book-id", BookID);
+        if (target.ID == "babybus-g3") Add("--merge-title", MergeTitle);
         if (target.ID != "penpkg" && AllowLossy) args.Add("--allow-lossy");
         return args;
     }
@@ -134,6 +135,9 @@ internal sealed class CrossBrandDialog : Form
         AddFileRow("点读码映射", mapping, "JSON (*.json)|*.json");
         if (target.HasCover) AddRow("封面点读码", cover);
         if (target.HasBookID) AddRow("本地书号", bookID);
+        var merge = new TextBox { Dock = DockStyle.Fill, Text = initial.MergeTitle,
+            PlaceholderText = "留空逐本输出，填写后将所选书籍合为一个包" };
+        if (target.ID == "babybus-g3") AddRow("合订书名", merge);
         if (target.ID != "penpkg") AddRow("", allowLossy);
 
         var apply = new Button { AutoSize = true, Text = "确定" };
@@ -146,7 +150,7 @@ internal sealed class CrossBrandDialog : Form
         var notice = new Label
         {
             AutoSize = true, Dock = DockStyle.Fill, Padding = new Padding(0, 0, 0, 8),
-            Text = target.ID == "babybus-g3" ? "批量转换请留空书号。保留文件名末尾的 _114_书号.bnf，复制到笔上时只需 .bnf 文件。"
+            Text = target.ID == "babybus-g3" ? "逐本批量转换请留空书号。保留文件名末尾的 _114_书号.bnf，复制到笔上时只需 .bnf 文件。"
                 : count > 1 ? $"选项将用于这 {count} 个文件，请确认码表和书号适用于整批。" : target.Label,
         };
         var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Margin = Padding.Empty };
@@ -165,7 +169,7 @@ internal sealed class CrossBrandDialog : Form
         apply.Click += (_, _) =>
         {
             if (!ValidNumber(cover) || !ValidNumber(bookID)) return;
-            Options = new(template.Text, sourceTemplate.Text, mapping.Text, cover.Text.Trim(), bookID.Text.Trim(), allowLossy.Checked);
+            Options = new(template.Text, sourceTemplate.Text, mapping.Text, cover.Text.Trim(), bookID.Text.Trim(), allowLossy.Checked, merge.Text.Trim());
             DialogResult = DialogResult.OK;
         };
     }
