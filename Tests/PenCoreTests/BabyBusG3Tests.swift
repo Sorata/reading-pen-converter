@@ -106,10 +106,40 @@ final class BabyBusG3Tests: XCTestCase {
             let id = try XCTUnwrap(book.bookID)
             XCTAssertTrue(ids.insert(id).inserted)
             XCTAssertTrue(path.hasSuffix("_114_\(id).bnf"))
-            XCTAssertTrue((1000...9999).contains(id))
+            XCTAssertTrue((742...743).contains(id))
             XCTAssertTrue(FileManager.default.fileExists(atPath: path + ".conversion.json"))
             XCTAssertEqual(book.audio, [tone])
         }
+    }
+
+    func testAutomaticIDsReserveOtherV11HeadersAndStopAt900() throws {
+        let dir = try folder()
+        var header = Data(repeating: 0, count: 512)
+        header[0] = 11
+        for id in 742...900 {
+            header[0xee] = UInt8(truncatingIfNeeded: id)
+            header[0xef] = UInt8(id >> 8)
+            try header.write(to: dir.appendingPathComponent("other-\(id).BNF"))
+            if id == 742 || id == 899 {
+                XCTAssertEqual(try BabyBusG3.availableBookID(in: dir), UInt32(id + 1))
+            }
+        }
+        XCTAssertThrowsError(try BabyBusG3.availableBookID(in: dir))
+    }
+
+    func testExplicitRenumberPreservesEveryOtherByte() throws {
+        let source = try folder().appendingPathComponent("input.bnf")
+        let output = try folder().appendingPathComponent("copy_114_743.bnf")
+        var expected = try make([10001, 10003, 63000], id: 2001)
+        try expected.write(to: source)
+        var options = ReadingPackageConversion.Options()
+        options.bookID = 743
+        let report = try ReadingPackageConversion.convert(source, to: output, as: .babyBusG3, options: options)
+        XCTAssertTrue(report.changes.contains { $0.contains("仅写入") })
+        XCTAssertEqual(try Data(contentsOf: source), expected)
+        expected[0xee] = 0xe7
+        expected[0xef] = 0x02
+        XCTAssertEqual(try Data(contentsOf: output), expected)
     }
 
     func testExplicitG3TemplateOnV11PathAndWrongTargetHint() throws {

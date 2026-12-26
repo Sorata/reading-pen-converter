@@ -169,7 +169,7 @@ public enum BNFWriter {
         try codec.setDirectory(in: &result, command: command, table: table, playlist: playlist.isEmpty ? nil : playlistBase,
                                count: rows.count / 12 - 1)
         if !legacyV10 { put32(&result, 0xd6, first.code); put32(&result, 0xda, last.code) }
-        let g3ID = babyBusBookID ?? BabyBusG3.automaticBookID(firstCode: first.code)
+        let g3ID = babyBusBookID ?? BabyBusG3.automaticIDs.lowerBound
         if g3 { put32(&result, 0xee, g3ID) }
         result.reserveCapacity(end)
         let firstSectors = Set(offsets)

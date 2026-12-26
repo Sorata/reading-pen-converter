@@ -186,15 +186,20 @@ public enum ReadingPackageConversion {
             book.coverOIDs = [code]
             changes.append("毛毛虫原书未标明封面，已自动选择最小的顺序播放点 \(code) 作为开书码，需在 A8S 上实测。")
         }
-        if target == .babyBusG3, let code = book.points.map(\.oid).min() {
+        if target == .babyBusG3, !book.points.isEmpty {
             let originalID = book.sourceFormat == .babyBusG3 ? book.bookID : nil
-            let id = try options.bookID ?? originalID ?? BabyBusG3.availableBookID(firstCode: code, in: directory)
+            let id = try options.bookID ?? originalID ?? BabyBusG3.availableBookID(in: directory)
             book.bookID = id
             changes.append("宝宝巴士 G3 使用书号 \(id)，输出 BNF v11。")
         }
         let destination = try destinationForBook(target, book.coverOIDs.first, book.bookID)
         var notes = ["包内数值点读码和回读验证不能代替目标笔对纸面点阵、选书和播放的实测。"]
         notes += original.importNotes ?? []
+        if target == .babyBusG3, let id = book.bookID, !BabyBusG3.automaticIDs.contains(id) {
+            let warning = "书号 \(id) 超出自动分配范围 742～900。部分 G3 可能提示找不到书，请实机确认。"
+            notes.append(warning)
+            options.progress?(warning)
+        }
         let output: Data
         options.progress?("正在生成 \(target.rawValue) 并回读校验…")
         if target == .penpkg {
@@ -202,6 +207,13 @@ public enum ReadingPackageConversion {
             guard try JSONDecoder().decode(ReadingPackage.self, from: output) == book else {
                 throw PenError.invalid("中间包回读不一致。")
             }
+        } else if target == .babyBusG3, original.sourceFormat == .babyBusG3,
+                  source.pathExtension.lowercased() == "bnf", BabyBusG3.hasSignature(data),
+                  let id = options.bookID, options.oidMap.isEmpty, options.coverOID == nil,
+                  options.template == nil, original.limitations.isEmpty {
+            // readBNF already validated this G3 layout. Preserve media, padding and command order.
+            output = try BabyBusG3.renumber(data, to: id)
+            changes.append("仅写入 G3 内部书号，保留原始点读表和音频。")
         } else if target == .piyoBNL || target == .bxl, let native = book.piyoContainer,
                   options.template == nil, canReusePIYO(native, book: book) {
             output = try PIYOContainer.write(native, as: target)
