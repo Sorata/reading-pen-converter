@@ -33,6 +33,8 @@ final class ReadingPackageConversionTests: XCTestCase {
         var options = ReadingPackageConversion.Options()
         options.oidMap = [oid: oid + 1]
         let report = try converter.convert(input, to: target, as: .nob, options: options)
+        XCTAssertTrue(report.notes.contains { $0.contains("A8S 开书码 \(cover)") })
+        XCTAssertTrue(report.notes.contains { $0.contains("\(cover)…\(oid + 1)") && $0.contains("无音频的码 1 个") })
         XCTAssertEqual(report.pointCount, 2)
         XCTAssertEqual(report.trackCount, 2)
         XCTAssertEqual(report.coverOIDs, [cover])
@@ -227,6 +229,8 @@ final class ReadingPackageConversionTests: XCTestCase {
         let back = folder.appendingPathComponent("again.nod")
         let report = try converter.convert(nob, to: back, as: .t6nod, options: options)
         XCTAssertEqual(report.changes.count, 1)
+        XCTAssertTrue(report.notes.contains { $0.contains("书号 121") })
+        XCTAssertTrue(report.notes.contains { $0.contains("无音频的码 0 个") })
         let last = try converter.read(back)
         try original.verifyAudio(in: last)
         XCTAssertEqual(last.bookID, 121)
