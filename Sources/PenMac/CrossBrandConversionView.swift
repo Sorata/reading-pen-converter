@@ -40,6 +40,7 @@ struct ConversionSettings: Sendable, Equatable {
     var mapping: URL?
     var cover = ""
     var bookID = ""
+    var mergeTitle = ""
     var allowLossy = false {
         didSet { if !allowLossy { normalizeChannels = false } }
     }
@@ -65,6 +66,8 @@ struct ConversionSettings: Sendable, Equatable {
         if hasGMV { options.sourceTemplate = sourceTemplate }
         if format.storesCoverOIDs { options.coverOID = try number(cover, "封面点读码") }
         if format.supportsBookID { options.bookID = try number(bookID, "本地书号") }
+        let title = mergeTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if format == .babyBusG3, !title.isEmpty { options.mergeTitle = title }
         if let mapping { options.oidMap = try ReadingPackageConversion.readOIDMap(mapping) }
         options.allowLossy = allowLossy && format != .penpkg
         options.normalizeChannels = format.isPIYO && allowLossy && normalizeChannels
@@ -172,6 +175,11 @@ private struct OptionsView: View {
                 LabeledContent("封面点读码") { TextField("自动读取", text: $model.settings.cover) }
             }
             if format.supportsBookID {
+                if format == .babyBusG3 {
+                    LabeledContent("合订书名") {
+                        TextField("留空逐本输出，填写后合为一个包", text: $model.settings.mergeTitle)
+                    }
+                }
                 LabeledContent("本地书号") {
                     TextField(format == .babyBusG3 ? "留空逐本自动分配" : "自动读取", text: $model.settings.bookID)
                 }
@@ -184,7 +192,7 @@ private struct OptionsView: View {
                 }
             }
             Text(format == .babyBusG3
-                 ? "批量转换请留空书号。保留输出文件名末尾的 _114_书号.bnf，复制到笔上时只需 .bnf 文件。"
+                 ? "逐本批量转换请留空书号。保留输出文件名末尾的 _114_书号.bnf，复制到笔上时只需 .bnf 文件。"
                  : "选项应用于本批次的全部文件。留空时优先使用源包信息。")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {

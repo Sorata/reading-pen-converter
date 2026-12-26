@@ -41,6 +41,7 @@ private func portableOptions(_ arguments: ArraySlice<String>, forConversion: Boo
             throw PenError.invalid("选项 \(flag) 缺少参数。")
         }
         switch flag {
+        case "--merge-title" where forConversion: options.mergeTitle = value
         case "--template": options.template = URL(fileURLWithPath: value)
         case "--source-template": options.sourceTemplate = URL(fileURLWithPath: value)
         case "--source-format":
@@ -163,6 +164,7 @@ func run() throws {
               penconvert convert-selected <目标格式或a8s-game> <存放目录> [转换选项] -- <源包或文件夹…>
               penconvert convert-selected babybus-g3 <存放目录> -- <源包或文件夹…>  （宝宝巴士 G3，BNF v11，免模板）
               penconvert convert-as <源包> <目标格式> <输出> [--source-format 格式] [--template 文件] [--source-template 文件] [--cover 码] [--book-id 书号] [--revision 版本] [--oid-map JSON] [--allow-lossy] [--normalize-channels]
+              penconvert convert-selected babybus-g3 <存放目录> --merge-title <合订书名> [--book-id 书号] -- <源包1> <源包2> …
               penconvert make-package <自制书清单.json> <输出.penpkg>
               penconvert inspect-package <源包> [--source-format 格式] [--source-template GMV] [--oid-map JSON]
         inspect、scan、rebuild-bnl、convert-bnl-to-nod、convert-folder 输出 JSON；extract 输出结果摘要。不修改输入文件。

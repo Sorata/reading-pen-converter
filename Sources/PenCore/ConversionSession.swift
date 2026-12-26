@@ -93,6 +93,48 @@ public enum ConversionSession {
         var isFolder: ObjCBool = false
         guard directory.isFileURL, FileManager.default.fileExists(atPath: directory.path, isDirectory: &isFolder),
               isFolder.boolValue else { throw PenError.invalid("请先选择有效的存放目录。") }
+        if let title = options.mergeTitle {
+            guard format == .babyBusG3, inputs.count >= 2 else {
+                throw PenError.invalid("合订需要至少两本书，且目标为宝宝巴士 G3。")
+            }
+            let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty, name != ".", name != "..",
+                  name.rangeOfCharacter(from: CharacterSet(charactersIn: "/\\:*?\"<>|").union(.controlCharacters)) == nil else {
+                throw PenError.invalid("合订书名不能为空或包含路径及文件名保留字符。")
+            }
+            let log = try Journal(directory: directory, total: inputs.count, onEvent: onEvent)
+            log.emit("start", "正在合订 \(inputs.count) 本书 · \(name)")
+            do {
+                let urls = try inputs.map { input -> URL in
+                    guard input.identification != nil, input.error == nil else {
+                        throw PenError.invalid(input.error ?? "合订源文件无法识别。")
+                    }
+                    return URL(fileURLWithPath: input.path)
+                }
+                var settings = options
+                settings.progress = { message in
+                    log.emit("progress", message)
+                    options.progress?(message)
+                }
+                let stem = directory.appendingPathComponent(name + ".penpkg")
+                let (url, report) = try ReadingPackageConversion.convert(
+                    stem, as: .babyBusG3, options: settings, directory: directory, merging: urls
+                ) { format, cover, id in
+                    try destination(for: stem, format: format, directory: directory, cover: cover, bookID: id)
+                }
+                for (index, input) in inputs.enumerated() {
+                    log.emit("success", "已合入 \(url.lastPathComponent)", source: input.path,
+                             outputs: [url.path], succeeded: index + 1)
+                }
+                return log.emit("summary", "合订成功 · \(report.pointCount) 个点位 · \(url.path)",
+                                outputs: [url.path], succeeded: inputs.count)
+            } catch {
+                for (index, input) in inputs.enumerated() {
+                    log.emit("failure", error.localizedDescription, source: input.path, failed: index + 1)
+                }
+                return log.emit("summary", "合订失败，未输出合订包。\(error.localizedDescription)", failed: inputs.count)
+            }
+        }
         let started = Date()
         let log = try Journal(directory: directory, total: inputs.count, onEvent: onEvent)
         log.emit("start", "开始转换 \(inputs.count) 个点读包 · 目标 \(target) · 存放目录 \(directory.path)")
