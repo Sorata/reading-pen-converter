@@ -186,11 +186,11 @@ public enum ReadingPackageConversion {
             book.coverOIDs = [code]
             changes.append("毛毛虫原书未标明封面，已自动选择最小的顺序播放点 \(code) 作为开书码，需在 A8S 上实测。")
         }
-        if target == .babyBusG3, !book.points.isEmpty {
+        if target == .babyBusG3, let code = book.points.map(\.oid).min() {
             let originalID = book.sourceFormat == .babyBusG3 ? book.bookID : nil
             let id = try options.bookID ?? originalID ?? BabyBusG3.availableBookID(in: directory)
             book.bookID = id
-            changes.append("宝宝巴士 G3 使用书号 \(id)，输出 BNF v11。")
+            changes.append("宝宝巴士 G3 使用书号 \(id)，起始点读码为 \(code)，输出 BNF v11。")
         }
         let destination = try destinationForBook(target, book.coverOIDs.first, book.bookID)
         var notes = ["包内数值点读码和回读验证不能代替目标笔对纸面点阵、选书和播放的实测。"]
