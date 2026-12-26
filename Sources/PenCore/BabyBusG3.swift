@@ -17,13 +17,10 @@ enum BabyBusG3 {
         data.starts(with: header.prefix(32))
     }
 
-    static func automaticBookID(firstCode: UInt32) -> UInt32 {
-        // Use four digits like the RainbowSong filenames. This is a local
-        // numbering policy, not a claim about the manufacturer's catalogue.
-        1_000 + firstCode % 9_000
-    }
+    // Local policy, not a firmware limit. 742, 743, 800 and 900 worked on one G3.
+    static let automaticIDs: ClosedRange<UInt32> = 742...900
 
-    static func availableBookID(firstCode: UInt32, in directory: URL) throws -> UInt32 {
+    static func availableBookID(in directory: URL) throws -> UInt32 {
         var reserved = Set<UInt32>()
         // Read just one sector per sibling. ConversionFiles performs a full
         // validation and conflict check again before publishing any output.
@@ -36,16 +33,26 @@ enum BabyBusG3 {
                   values.isRegularFile == true, values.isSymbolicLink != true,
                   let handle = try? FileHandle(forReadingFrom: file) else { continue }
             defer { try? handle.close() }
-            if let prefix = try? handle.read(upToCount: 512), hasSignature(prefix), let id = try? prefix.u32(0xee) {
+            if let prefix = try? handle.read(upToCount: 512), (try? prefix.u16(0)) == 11, let id = try? prefix.u32(0xee) {
                 reserved.insert(id)
             }
         }
-        var candidate = automaticBookID(firstCode: firstCode)
-        for _ in 0..<9_000 {
-            if !reserved.contains(candidate) { return candidate }
-            candidate = candidate == 9_999 ? 1_000 : candidate + 1
+        guard let id = automaticIDs.first(where: { !reserved.contains($0) }) else {
+            throw PenError.invalid("当前目录的 G3 自动书号（742～900）已用完。请核对笔中已有书号后手动指定。")
         }
-        throw PenError.invalid("当前目录的 G3 自动书号已用完。请另选目录或指定其他书号。")
+        return id
+    }
+
+    static func renumber(_ data: Data, to id: UInt32) throws -> Data {
+        guard hasSignature(data), data.count >= header.count, id > 0, id < .max else {
+            throw PenError.invalid("G3 包或书号无效。")
+        }
+        var result = data
+        for i in 0..<4 { result[0xee + i] = UInt8(truncatingIfNeeded: id >> (8 * i)) }
+        guard try validate(result, book: BNFBook(data: result)) == id else {
+            throw PenError.invalid("G3 书号回读失败。")
+        }
+        return result
     }
 
     @discardableResult
