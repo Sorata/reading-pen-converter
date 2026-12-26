@@ -92,12 +92,14 @@ final class PortableCITTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: output.path))
         var options = ReadingPackageConversion.Options()
         options.allowLossy = true
+        options.bookID = 743
         let report = try ReadingPackageConversion.convert(source, to: output, as: .babyBusG3, options: options)
         XCTAssertEqual(report.sourceFormat, .cit)
         XCTAssertEqual(report.pointCount, 3)
         XCTAssertTrue(report.changes.contains { $0.contains("静音点 1") })
         let book = try ReadingPackageConversion.read(output, as: .babyBusG3)
-        XCTAssertEqual(book.bookID, 1004)
+        XCTAssertEqual(book.bookID, 743)
+        XCTAssertEqual(try Data(contentsOf: output).u32(0xee), 743)
         XCTAssertEqual(book.points.map(\.oid), [4, 7, 10])
         XCTAssertEqual(book.points.map { book.audio[$0.tracks[0]] }, [tone, silence, tone])
         XCTAssertTrue(book.coverOIDs.isEmpty)
