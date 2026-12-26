@@ -39,6 +39,32 @@ final class BNLPackageConflictsTests: XCTestCase {
             XCTAssertTrue(error.localizedDescription.contains("105…105"))
         }
     }
+    func testSparseRegistrationReportsExclusiveAudioEvenOutsideOverlap() throws {
+        let directory = try directory()
+        try package([95012599, 95012600], .v103).write(to: directory.appendingPathComponent("原包.bnl"))
+        let codes = [UInt32(95012598)] + Array(UInt32(95012875)...95012894)
+        XCTAssertThrowsError(try BNLPackageConflicts.validateCandidate(
+            data: package(codes, .v103), context: .v103, directory: directory)) { error in
+            let detail = error.localizedDescription
+            XCTAssertTrue(detail.contains("仅注册范围重叠"), detail)
+            XCTAssertTrue(detail.contains("新包有 21 个"), detail)
+            XCTAssertTrue(detail.contains("95012875"), detail)
+            XCTAssertTrue(detail.contains("请勿直接删除"), detail)
+        }
+    }
+
+    func testAudioOverlapCountsOnlySharedNonemptyRoutes() throws {
+        let directory = try directory()
+        try package([100, 105, 110], .v103).write(to: directory.appendingPathComponent("原包.bnl"))
+        XCTAssertThrowsError(try BNLPackageConflicts.validateCandidate(
+            data: package([101, 105, 108], .v103), context: .v103, directory: directory)) { error in
+            let detail = error.localizedDescription
+            XCTAssertTrue(detail.contains("双方都有音频的点读码 1 个（105）"), detail)
+            XCTAssertTrue(detail.contains("新包有 2 个"), detail)
+            XCTAssertFalse(detail.contains("仅注册范围重叠"))
+        }
+    }
+
     func testSameTemplateWithAdjacentNonoverlappingBoundsIsAllowed() throws {
         let context = try context(), directory = try directory()
         try package([100, 110], context).write(to: directory.appendingPathComponent("原包.bnl"))
@@ -80,6 +106,10 @@ final class BNLPackageConflictsTests: XCTestCase {
             XCTAssertEqual(try ReadingPackageConversion.read(url).points, book.points)
             let report = try String(contentsOf: url.appendingPathExtension("conversion.json"), encoding: .utf8)
             XCTAssertTrue(report.contains("请分开安装"))
+            XCTAssertTrue(report.contains("仅注册范围重叠"))
+            XCTAssertTrue(report.contains("请勿直接删除"))
+            let log = try String(contentsOfFile: XCTUnwrap(result.logPath), encoding: .utf8)
+            XCTAssertTrue(log.contains("请勿直接删除"))
             XCTAssertTrue(result.message.contains("请分开安装"))
         }
         XCTAssertEqual(try Data(contentsOf: existing), original)
