@@ -394,7 +394,7 @@ public enum ReadingPackageConversion {
             guard let cover = book.coverOIDs.first else { throw PenError.invalid("A8S NOB 需要指定已知的开书点读码。") }
             output = try PortableNOB.write(book, cover: cover)
             readback = try PortableNOB.read(output, title: book.title)
-            notes.append("复制至 A8S 时请保留与封面码一致的数字文件名 \(cover).nob。")
+            notes.append("A8S 开书码 \(cover)，请保留数字文件名 \(cover).nob，并核对目标笔在封面读到的码值。")
         case .nod:
             let covers = Set(book.coverOIDs)
             guard let first = book.coverOIDs.first, let id = book.bookID,
@@ -420,7 +420,8 @@ public enum ReadingPackageConversion {
             try joinTracks(&book, limit: 4, allowLossy: options.allowLossy, changes: &changes)
             output = try PortableNOD.writeT6(book, template: template(), bookID: id)
             readback = try PortableNOD.read(output, title: book.title)
-            notes.append("T6 NOD 使用普通内容点位。安装前须核对目标笔上的本地书号和码段冲突。")
+            guard readback.bookID == id else { throw PenError.invalid("T6 NOD 回读书号与指定值不一致。") }
+            notes.append("T6 NOD 普通点读使用书号 \(id)。请用同机型普通书模板，安装前核对书号和点读码是否已占用。")
         case .gmv:
             guard let id = book.bookID else { throw PenError.invalid("GMV 需要目标书号。") }
             let profile = try PortableGMV(template())
@@ -441,7 +442,7 @@ public enum ReadingPackageConversion {
                            normalizeChannels: options.normalizeChannels, changes: &changes)
             output = try PIYOBook.write(book, template: reference, as: target)
             readback = try PIYOBook.read(output, title: book.title)
-            notes.append("小猴音频制包使用 Ver03 模板的设备和书籍身份字段。文件回读已校验，实物用笔登记及点读待验证。")
+            notes.append("小猴 Ver03 沿用模板的设备和书籍身份。当前仅重建普通点读，选书动作仍需在目标笔上验证。")
         case .dar, .das:
             guard let native = installedTemplate else { throw PenError.invalid("小达人安装包需要目标模板。") }
             if usesUNBInstallation {
@@ -464,6 +465,11 @@ public enum ReadingPackageConversion {
             return output
         case .penpkg, .cit:
             throw PenError.invalid("目标格式不支持上述音频转换。")
+        }
+        if [.nob, .t6nod, .piyoBNL, .bxl].contains(target),
+           let first = readback.points.lazy.map(\.oid).min(), let last = readback.points.lazy.map(\.oid).max() {
+            let holes = UInt64(last) - UInt64(first) + 1 - UInt64(readback.points.count)
+            notes.append("回读音频点 \(readback.points.count) 个，点读码 \(first)…\(last)，范围内无音频的码 \(holes) 个。")
         }
         try book.verifyAudio(in: readback)
         guard readback.limitations.isEmpty, Set(readback.coverOIDs) == Set(book.coverOIDs) else {

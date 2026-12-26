@@ -101,6 +101,27 @@ final class PIYOBookTests: XCTestCase {
         }
     }
 
+    func testRebuildingSparseBookReportsCoverAsBodyAndCountsEmptyCodes() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let source = dir.appendingPathComponent("sparse.penpkg")
+        let reference = dir.appendingPathComponent("template.bxl")
+        let output = dir.appendingPathComponent("sparse.bnl")
+        let book = ReadingPackage(title: "Sparse", coverOIDs: [52151],
+            points: [10011, 11655, 52151].map { .init(oid: $0, tracks: [0]) }, audio: [MP3TestFixture.tone])
+        try ReadingPackageConversion.encode(book).write(to: source)
+        try template().write(to: reference)
+        var options = ReadingPackageConversion.Options()
+        options.template = reference
+        options.allowLossy = true
+        let report = try ReadingPackageConversion.convert(source, to: output, as: .piyoBNL, options: options)
+        XCTAssertTrue(report.notes.contains { $0.contains("10011…52151") && $0.contains("无音频的码 42138 个") })
+        XCTAssertTrue(report.notes.contains { $0.contains("选书动作") })
+        XCTAssertTrue(report.coverOIDs.isEmpty)
+        XCTAssertEqual(try ReadingPackageConversion.read(output, as: .piyoBNL).points, book.points)
+    }
+
     func testMixedChannelJoinRequiresSeparateConsentAndPreservesSharedClips() throws {
         // Silent MPEG-1 Layer III frames at 44.1 kHz and 128 kbps.
         func silence(mono: Bool) -> Data {
