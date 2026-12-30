@@ -43,6 +43,7 @@ struct ConversionSettings: Sendable, Equatable {
     var cover = ""
     var bookID = ""
     var mergeTitle = ""
+    var mp3Bitrate = 0
     var allowLossy = false {
         didSet { if !allowLossy { normalizeChannels = false } }
     }
@@ -69,6 +70,7 @@ struct ConversionSettings: Sendable, Equatable {
         if format.storesCoverOIDs { options.coverOID = try number(cover, "封面点读码") }
         if format.supportsBookID { options.bookID = try number(bookID, "本地书号") }
         let title = mergeTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if format == .babyBusG3, mp3Bitrate > 0 { options.mp3Bitrate = mp3Bitrate }
         if format == .babyBusG3, !title.isEmpty { options.mergeTitle = title }
         if let mapping { options.oidMap = try ReadingPackageConversion.readOIDMap(mapping) }
         options.allowLossy = allowLossy && format != .penpkg
@@ -185,6 +187,15 @@ private struct OptionsView: View {
             }
             if format.supportsBookID {
                 if format == .babyBusG3 {
+                    Picker("音频质量", selection: $model.settings.mp3Bitrate) {
+                        Text("保持原音质").tag(0)
+                        Text("高音质 96 kbps").tag(96)
+                        Text("均衡 64 kbps").tag(64)
+                        Text("省空间 48 kbps").tag(48)
+                    }
+                    if model.settings.mp3Bitrate > 0 {
+                        Text("有损压缩需要本机 FFmpeg").foregroundStyle(.secondary)
+                    }
                     LabeledContent("合订书名") {
                         TextField("留空逐本输出，填写后合为一个包", text: $model.settings.mergeTitle)
                     }

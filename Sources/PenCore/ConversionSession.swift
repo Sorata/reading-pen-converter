@@ -90,6 +90,9 @@ public enum ConversionSession {
         guard !inputs.isEmpty else { throw PenError.invalid("请先添加要转换的点读包。") }
         let format = ReadingPackage.Format.outputFormats.first { $0.rawValue == target }
         guard format != nil || target == "a8s-game" else { throw PenError.invalid("请选择有效的目标格式。") }
+        if options.mp3Bitrate != nil && format != .babyBusG3 {
+            throw PenError.invalid("音频压缩仅支持宝宝巴士 G3。")
+        }
         var isFolder: ObjCBool = false
         guard directory.isFileURL, FileManager.default.fileExists(atPath: directory.path, isDirectory: &isFolder),
               isFolder.boolValue else { throw PenError.invalid("请先选择有效的存放目录。") }

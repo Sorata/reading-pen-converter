@@ -15,6 +15,8 @@ public enum ReadingPackageConversion {
         public var oidMap: [UInt32: UInt32] = [:]
         public var allowLossy = false
         public var normalizeChannels = false
+        /// G3 only. Nil keeps the original audio bytes.
+        public var mp3Bitrate: Int?
         /// Synchronous stage updates on the conversion thread, before publishing the package.
         public var progress: (@Sendable (String) -> Void)?
         public init() {}
@@ -155,6 +157,11 @@ public enum ReadingPackageConversion {
         if target == .babyBusG3, nativeTemplate != nil, !isG3Template {
             throw PenError.invalid("模板与宝宝巴士 G3 样包不匹配。移除模板即可使用内置的 G3 格式。")
         }
+        if let rate = options.mp3Bitrate {
+            guard target == .babyBusG3, G3Compression.rates.contains(rate) else {
+                throw PenError.invalid("音频压缩仅支持宝宝巴士 G3，码率可选 48、64、96 kbps。")
+            }
+        }
         if options.bookID != nil, !target.supportsBookID {
             throw PenError.invalid("目标 \(target.rawValue) 不支持指定书号。")
         }
@@ -229,7 +236,7 @@ public enum ReadingPackageConversion {
                 throw PenError.invalid("中间包回读不一致。")
             }
         } else if target == .babyBusG3, original.sourceFormat == .babyBusG3,
-                  source.pathExtension.lowercased() == "bnf", BabyBusG3.hasSignature(data),
+                  options.mp3Bitrate == nil, source.pathExtension.lowercased() == "bnf", BabyBusG3.hasSignature(data),
                   let id = options.bookID, options.oidMap.isEmpty, options.coverOID == nil,
                   options.template == nil, original.limitations.isEmpty {
             // readBNF already validated this G3 layout. Preserve media, padding and command order.
@@ -257,6 +264,11 @@ public enum ReadingPackageConversion {
                     throw PenError.invalid("源包含 \(book.limitations.count) 项未移植的行为：\(book.limitations[0].detail) 可先导出中间包检查，或明确允许只转换已解析的音频。")
                 }
                 changes.append("输出省略 \(book.limitations.count) 项未移植的源行为。")
+            }
+            if let rate = options.mp3Bitrate {
+                let summary = try G3Compression.apply(to: &book, rate: rate, progress: options.progress)
+                changes.append(summary)
+                options.progress?(summary)
             }
             output = try writeAudio(&book, as: target, options: options, nativeTemplate: nativeTemplate,
                                     changes: &changes, notes: &notes)
