@@ -18,7 +18,7 @@
 
 Windows 请完整解压，保留程序旁的运行库和 `Resources` 文件夹。macOS 版采用本地临时签名，尚未经过 Apple 公证。可用 [SHA-256 校验值](https://github.com/Thregren/reading-pen-converter/releases/latest/download/SHA256SUMS.txt) 核对下载文件。
 
-**[v0.11.0](https://github.com/Thregren/reading-pen-converter/releases/tag/v0.11.0)** 新增学而思与摩比 XES 导入、G3 可选音频压缩，并标明小猴皮皮与小鸡球球共用的 PIYO 格式。
+**[v0.11.1](https://github.com/Thregren/reading-pen-converter/releases/tag/v0.11.1)** 可定位毛毛虫 BNL 播放表中的空媒体引用，并汇总同目录多个冲突包的独有点位。详见[空槽处理](docs/formats.md#毛毛虫-bnl-播放表引用空媒体槽)和[码段冲突排查](docs/formats.md#毛毛虫-bnl-注册范围重叠)。
 
 ## 第一次转换
 
