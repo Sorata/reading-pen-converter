@@ -21,6 +21,7 @@ extension ReadingPackage.Format {
         case .dab: "小达人 DAB v2"
         case .dab3: "小达人 DAB v3（双音轨）"
         case .cit: "小叶子 CIT"
+        case .xes: "学而思 XES"
         case .dar, .das, .unb: "小达人 \(rawValue.uppercased())"
         }
     }
@@ -130,7 +131,7 @@ struct CrossBrandConversionView: View {
                     }
                 }
             }
-            if model.hasCIT, let format = model.format, format != .penpkg {
+            if model.hasImportOnlySource, let format = model.format, format != .penpkg {
                 GridRow {
                     Text("允许降级")
                     Toggle("简化或跳过不支持的项，并在报告中列出", isOn: $model.settings.allowLossy)

@@ -79,7 +79,7 @@ final class Workspace: ObservableObject {
     var busy: Bool { scanning || writing }
     var format: ReadingPackage.Format? { ReadingPackage.Format(rawValue: target) }
     var hasGMV: Bool { inputs.contains { $0.identification?.format == .gmv } }
-    var hasCIT: Bool { inputs.contains { $0.identification?.format == .cit } }
+    var hasImportOnlySource: Bool { inputs.contains { $0.identification?.format == .cit || $0.identification?.format == .xes } }
     var needsTemplate: Bool {
         guard let format, ConversionSettings.bundled(format) == nil else { return false }
         switch format.targetTemplatePolicy {
@@ -144,7 +144,7 @@ final class Workspace: ObservableObject {
         if inputs.isEmpty { clear() }
         resetIfFinished()
         if !hasGMV { settings.sourceTemplate = nil }
-        if !hasCIT { settings.allowLossy = false }
+        if !hasImportOnlySource { settings.allowLossy = false }
     }
 
     func clear() {
