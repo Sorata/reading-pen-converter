@@ -76,7 +76,7 @@ public enum ReadingPackageConversion {
                decoded.sourceFormat == saved.sourceFormat {
                 saved.points = decoded.points
                 saved.audio = decoded.audio
-                let notes = (saved.importNotes ?? []).filter { !$0.hasPrefix("小猴正文音频导入未通过") }
+                let notes = (saved.importNotes ?? []).filter { !$0.hasPrefix("小猴正文音频导入未通过") && !$0.hasPrefix("PIYO正文音频导入未通过") }
                 saved.importNotes = notes + (decoded.importNotes ?? [])
             }
             return saved
@@ -88,7 +88,7 @@ public enum ReadingPackageConversion {
                 result = decoded
             } catch {
                 result = .init(title: title, sourceFormat: pi.format, points: [], audio: [],
-                               importNotes: ["小猴正文音频导入未通过：\(error.localizedDescription)"],
+                               importNotes: ["PIYO正文音频导入未通过：\(error.localizedDescription)"],
                                piyoContainer: data)
             }
         case ("bnl", false):
@@ -160,7 +160,7 @@ public enum ReadingPackageConversion {
             throw PenError.invalid("目标 \(target.rawValue) 不支持指定修订号。")
         }
         if options.normalizeChannels, !options.allowLossy || (target != .piyoBNL && target != .bxl) {
-            throw PenError.invalid("统一声道仅用于小猴 BNL/BXL，需同时启用允许降级。")
+            throw PenError.invalid("统一声道仅用于PIYO BNL/BXL，需同时启用允许降级。")
         }
         if target.targetTemplatePolicy == .required, options.template == nil {
             if target == .gmv { throw PenError.invalid("GMV 需要对应的 .gmv 模板和书号。G3 请选「\(BabyBusG3.title)」，无需模板。") }
@@ -236,7 +236,7 @@ public enum ReadingPackageConversion {
         } else if target == .piyoBNL || target == .bxl, let native = book.piyoContainer,
                   options.template == nil, canReusePIYO(native, book: book) {
             output = try PIYOContainer.write(native, as: target)
-            notes.append("沿用原始小猴正文并转换头部模式字。")
+            notes.append("沿用原始PIYO正文并转换头部模式字。")
         } else if target.restoresXDRSource, options.template == nil {
             guard book.sourceFormat == target, let native = book.xdrContainer else {
                 throw PenError.invalid("写出新 .\(target.fileExtension) 需要选用同格式原厂模板。恢复原包可留空模板。")
@@ -436,13 +436,13 @@ public enum ReadingPackageConversion {
             notes.append("输出小达人智能 DAB v\(target == .dab3 ? 3 : 2) 安装包，按实际纸面码制包。安装和点读需用麦芽客户端及目标笔验证。")
         case .piyoBNL, .bxl:
             guard let reference = try options.template == nil ? book.piyoContainer : template() else {
-                throw PenError.invalid("请在「目标模板」选择小猴 Ver03 原包（BNL 或 BXL）。")
+                throw PenError.invalid("请在「目标模板」选择PIYO Ver03 原包（BNL 或 BXL）。")
             }
             try joinTracks(&book, limit: 1, allowLossy: options.allowLossy,
                            normalizeChannels: options.normalizeChannels, changes: &changes)
             output = try PIYOBook.write(book, template: reference, as: target)
             readback = try PIYOBook.read(output, title: book.title)
-            notes.append("小猴 Ver03 沿用模板的设备和书籍身份。当前仅重建普通点读，选书动作仍需在目标笔上验证。")
+            notes.append("PIYO Ver03 沿用模板的设备和书籍身份。当前仅重建普通点读，选书动作仍需在目标笔上验证。")
         case .dar, .das:
             guard let native = installedTemplate else { throw PenError.invalid("小达人安装包需要目标模板。") }
             if usesUNBInstallation {
@@ -506,11 +506,13 @@ public enum ReadingPackageConversion {
             let clips = point.tracks.lazy.map { [audio = book.audio] id in audio[id] }
             guard allowLossy else {
                 var message = "点读码 \(point.oid) 有 \(point.tracks.count) 段音频，超过目标的 \(limit) 个音频槽。要按顺序拼接，请启用「允许降级」。"
-                #if os(macOS)
                 if normalizeChannels != nil, try Set(clips.map { try MP3Decoder.validate($0).channels }).count > 1 {
+                    #if os(macOS)
                     message += "此点混用了单声道和双声道，还需统一声道，可勾选「用本机 FFmpeg 统一声道」。"
+                    #else
+                    message += "此点混用了单声道和双声道，请先统一声道再拼接。"
+                    #endif
                 }
-                #endif
                 throw PenError.invalid(message)
             }
             let joined: Data

@@ -16,8 +16,8 @@ extension ReadingPackage.Format {
         case .nod: "开放 NOD"
         case .t6nod: "小蝌蚪 T6 NOD"
         case .gmv: "宝宝巴士 GMV（需 GMV 模板）"
-        case .bxl: "小猴皮皮 BXL"
-        case .piyoBNL: "小猴皮皮 BNL"
+        case .bxl: "小猴 / 小鸡球球 BXL"
+        case .piyoBNL: "小猴 / 小鸡球球 BNL"
         case .dab: "小达人 DAB v2"
         case .dab3: "小达人 DAB v3（双音轨）"
         case .cit: "小叶子 CIT"
@@ -28,7 +28,7 @@ extension ReadingPackage.Format {
         switch self {
         case .dar, .das: "目标笔已安装的 \(fileExtension.uppercased()) 包"
         case .unb: "普通 UNB v2 模板"
-        case .bxl, .piyoBNL: "小猴 Ver03 模板"
+        case .bxl, .piyoBNL: "PIYO Ver03 模板"
         default: "\(fileExtension.uppercased()) 模板"
         }
     }

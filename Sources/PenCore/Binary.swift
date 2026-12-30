@@ -101,14 +101,14 @@ public enum Inspector {
             }
         } else if suffix == "bxl" || PIYOContainer.recognizes(data) {
             let piyo = try PIYOContainer.inspect(data)
-            format = "小猴 \(piyo.format.fileExtension.uppercased())"; status = "模式字及头部参数已识别"
+            format = "PIYO \(piyo.format.fileExtension.uppercased())"; status = "模式字及头部参数已识别"
             details["版本"] = piyo.version
             details["头部参数"] = String(piyo.parameter)
             let package = try ReadingPackageConversion.read(data, suffix: suffix == "bxl" ? "bxl" : "bnl",
                                                             title: url.lastPathComponent, sourceTemplate: nil)
             if package.points.isEmpty {
                 limitations += package.importNotes ?? []
-                limitations.append("仍可保留原生正文并转换小猴 BNL/BXL 模式。")
+                limitations.append("仍可保留原生正文并转换PIYO BNL/BXL 模式。")
             } else {
                 status = "正文点读码及音频已校验"
                 details["音频点"] = String(package.points.count)

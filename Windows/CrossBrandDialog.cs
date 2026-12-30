@@ -22,8 +22,8 @@ internal sealed record TargetFormat(string ID, string Extension, string Label)
         new("a8s-game", "nob", "小蝌蚪 A8S 保留游戏与听写 NOB"),
         new("nod", "nod", "开放 NOD"),
         new("t6nod", "nod", "小蝌蚪 T6 NOD"),
-        new("bxl", "bxl", "小猴 BXL"),
-        new("piyo-bnl", "bnl", "小猴 BNL"),
+        new("bxl", "bxl", "小猴 / 小鸡球球 BXL"),
+        new("piyo-bnl", "bnl", "小猴 / 小鸡球球 BNL"),
         new("dab", "dab", "小达人 DAB v2"),
         new("dab-v3", "dab", "小达人 DAB v3（双音轨）"),
         new("dar", "dar", "小达人 DAR"),
@@ -42,10 +42,10 @@ internal sealed record TargetFormat(string ID, string Extension, string Label)
     {
         "dar" or "das" => "目标笔已安装模板",
         "unb" => "普通 UNB v2 模板",
-        _ when IsPiyo => "小猴 Ver03 模板",
+        _ when IsPiyo => "PIYO Ver03 模板",
         _ => "目标模板"
     };
-    public string TemplateFilter => IsPiyo ? "小猴模板 (*.bnl;*.bxl)|*.bnl;*.bxl" : PackageFilter(Extension);
+    public string TemplateFilter => IsPiyo ? "PIYO 模板 (*.bnl;*.bxl)|*.bnl;*.bxl" : PackageFilter(Extension);
     public static string PackageFilter(string ext) => $"点读包 (*.{ext})|*.{ext}";
     public string? BundledTemplate
     {
