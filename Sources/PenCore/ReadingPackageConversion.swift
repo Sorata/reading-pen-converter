@@ -63,7 +63,7 @@ public enum ReadingPackageConversion {
     }
 
     static func read(_ data: Data, suffix: String, title: String, sourceTemplate: URL?,
-                     as format: Format? = nil) throws -> ReadingPackage {
+                     as format: Format? = nil, allowEmptyReferences: Bool = false) throws -> ReadingPackage {
         let suffix = format?.fileExtension ?? suffix
         let result: ReadingPackage
         switch (suffix, PIYOContainer.recognizes(data)) {
@@ -94,7 +94,7 @@ public enum ReadingPackageConversion {
                                piyoContainer: data)
             }
         case ("bnl", false):
-            result = try .readBNL(data, title: title)
+            result = try .readBNL(data, title: title, allowEmptyReferences: allowEmptyReferences)
         case ("xes", _):
             result = try .readBNF(data, title: title, xes: true)
         case ("bnf", _):
@@ -187,7 +187,8 @@ public enum ReadingPackageConversion {
         } else {
             data = try Data(contentsOf: source, options: .mappedIfSafe)
             original = try read(data, suffix: source.pathExtension.lowercased(), title: source.deletingPathExtension().lastPathComponent,
-                                sourceTemplate: options.sourceTemplate, as: options.sourceFormat)
+                                sourceTemplate: options.sourceTemplate, as: options.sourceFormat,
+                                allowEmptyReferences: options.allowLossy)
         }
         options.progress?("已读取 \(original.points.count) 个点位、\(original.audio.count) 段音频。")
         for note in original.importNotes ?? [] { options.progress?(note) }

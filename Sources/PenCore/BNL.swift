@@ -69,6 +69,7 @@ public struct BNLBook: Sendable {
     let context: BNLContext
     let pointerKeys: (UInt8, UInt8)
     let mediaTable: Int
+    let playlistWarnings: [ReadingPackage.Limitation]
 
     static func xor(_ value: UInt8, _ key: UInt8) -> UInt8 {
         let result = value ^ key
@@ -142,10 +143,11 @@ public struct BNLBook: Sendable {
     }
 
     public init(data: Data, context: BNLContext) throws {
-        try self.init(data: data, context: context, validatedGameRoutes: nil)
+        try self.init(data: data, context: context, validatedGameRoutes: nil, allowEmptyReferences: false)
     }
 
-    init(data: Data, context: BNLContext, validatedGameRoutes: [BNLRoute]?) throws {
+    init(data: Data, context: BNLContext, validatedGameRoutes: [BNLRoute]? = nil,
+         allowEmptyReferences: Bool) throws {
         let (first, second) = try Self.validatedPointerKeys(in: data, context: context)
         func pointer(_ offset: Int) throws -> Int {
             let raw = try data.u32(offset)
@@ -166,17 +168,55 @@ public struct BNLBook: Sendable {
             }
             tracks.append(BNLMedia(id: id, offset: offset, allocatedLength: length, codec: UInt8(truncatingIfNeeded: metadata >> 24)))
         }
-        let routes: [BNLRoute]
+        var routes: [BNLRoute]
+        var warnings: [ReadingPackage.Limitation] = []
         if let validatedGameRoutes {
             routes = validatedGameRoutes
         } else {
+            var extended = false
             do {
-                routes = try Self.audioRoutes(data: data, mediaTable: table, tracks: tracks, pointer: pointer)
+                routes = try Self.audioRoutes(data: data, mediaTable: table, pointer: pointer)
             } catch {
                 guard try !Self.containsGameDirectory(data, context: context) else { throw error }
+                extended = true
                 routes = try Self.extendedAudioRoutes(data: data, mediaTable: table, tracks: tracks, pointer: pointer)
             }
+            // Check references only after resolving the layout and paper codes.
+            // Slot zero is valid whenever its media record is populated.
+            let ids = Set(tracks.map(\.id))
+            var checkedBoundaries = extended
+            for i in routes.indices {
+                let route = routes[i]
+                guard let bad = route.mediaIDs.firstIndex(where: { !ids.contains($0) }) else { continue }
+                // A mixed playlist can also contain a hard error. Report that first.
+                let position = route.mediaIDs.firstIndex { $0 != 0 && !ids.contains($0) } ?? bad
+                let missing = route.mediaIDs[position]
+                let detail = "BNL 点读码 \(route.code) 的播放表 @\(route.playlistOffset ?? 0) 第 \(position + 1) 项引用了\(missing < count ? "空媒体槽" : "越界媒体槽") \(missing)。"
+                let retained = route.mediaIDs.filter { $0 != 0 }
+                guard missing == 0, !retained.isEmpty, retained.allSatisfy(ids.contains),
+                      try !Self.containsGameDirectory(data, context: context) else {
+                    throw PenError.invalid(detail)
+                }
+                guard allowEmptyReferences else {
+                    throw PenError.invalid(detail + "如接受忽略空槽并保留其余音频，请选择「允许降级」。")
+                }
+                if !checkedBoundaries {
+                    // A corrupt length must not consume the following playlist.
+                    let lists = routes.compactMap { entry in
+                        entry.playlistOffset.map { $0..<($0 + 2 + entry.mediaIDs.count * 2) }
+                    }.sorted { $0.lowerBound < $1.lowerBound }
+                    guard try pointer(0x30) == 1,
+                          zip(lists, lists.dropFirst()).allSatisfy({ previous, next in
+                              previous.upperBound <= next.lowerBound
+                          }) else { throw PenError.invalid(detail + "播放表边界或模式无法确认，不能跳过空槽。") }
+                    checkedBoundaries = true
+                }
+                warnings.append(.init(detail + "忽略 \(route.mediaIDs.count - retained.count) 个空引用，保留 \(retained.count) 段音频。", oid: route.code))
+                routes[i] = BNLRoute(code: route.code, index: route.index, playlistOffset: route.playlistOffset,
+                                     mediaIDs: retained, cyclesAudio: route.cyclesAudio)
+            }
         }
+        self.playlistWarnings = warnings
         let seed = Int(try data.u32(0x160) & 255)
         self.audioKeys = (0..<16).map { Self.key(context.table1[(seed + $0) & 255]) }
         self.context = context
@@ -188,7 +228,7 @@ public struct BNLBook: Sendable {
         self.media = tracks
     }
 
-    private static func audioRoutes(data: Data, mediaTable table: Int, tracks: [BNLMedia],
+    private static func audioRoutes(data: Data, mediaTable table: Int,
                                     pointer: (Int) throws -> Int) throws -> [BNLRoute] {
         let routeTable = try pointer(0)
         let begin = UInt32(try pointer(0x194)), end = UInt32(try pointer(0x198))
@@ -202,7 +242,6 @@ public struct BNLBook: Sendable {
         }
         let indices = try registrationIndices(in: data, routeTable: routeTable,
                                               mappingStart: mappingStart, mappingEnd: mappingEnd)
-        let trackIDs = Set(tracks.map(\.id))
         return try indices.enumerated().map { slot, index in
             let code = begin + UInt32(slot)
             guard let index else {
@@ -215,7 +254,6 @@ public struct BNLBook: Sendable {
                 throw PenError.invalid("BNL 播放列表长度越界或使用专用轮换标记。")
             }
             let ids = try (0..<number).map { Int(try data.u16(playlist + 2 + $0 * 2)) }
-            guard ids.allSatisfy({ trackIDs.contains($0) }) else { throw PenError.invalid("BNL 播放表引用了不存在的媒体。") }
             return BNLRoute(code: code, index: index, playlistOffset: playlist, mediaIDs: ids)
         }
     }

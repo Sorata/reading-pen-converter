@@ -11,6 +11,80 @@ final class BNLWriterTests: XCTestCase {
         }
         return Data(bytes)
     }
+    private func playlistFixture(_ ids: [Int], emptyZero: Bool = true, cyclic: Bool = false) throws -> Data {
+        var data = try BNLWriter.build(header: header(), context: .v103, points: [
+            .init(code: 80724724, mediaIDs: ids), .init(code: 80724725, mediaIDs: [1])
+        ], audio: [MP3TestFixture.tone, MP3TestFixture.tone, MP3TestFixture.tone])
+        let book = try BNLBook(data: data, context: .v103)
+        if emptyZero {
+            data.replaceSubrange(book.mediaTable..<(book.mediaTable + 8), with: Data(count: 8))
+        }
+        if cyclic {
+            let at = try XCTUnwrap(book.routes.first?.playlistOffset)
+            data[at] = 0x20 | UInt8(ids.count)
+            data[at + 1] = 0xf8
+            data.replaceSubrange(0x190..<0x194, with: Data(count: 4))
+        }
+        return data
+    }
+
+    func testMixedEmptySlotRequiresConsentAndReportsPaperCode() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("book.bnl")
+        let output = dir.appendingPathComponent("book_114_745.bnf")
+        let data = try playlistFixture([2, 0, 1])
+        try data.write(to: url)
+        let preview = try PackageIdentification.inspect(url)
+        XCTAssertTrue(preview.detail.contains("80724724"))
+        XCTAssertTrue(try Inspector.inspect(url).limitations.contains { $0.contains("80724724") })
+        XCTAssertTrue(preview.detail.contains("允许降级"))
+        var options = ReadingPackageConversion.Options()
+        options.bookID = 745
+        XCTAssertThrowsError(try ReadingPackageConversion.convert(url, to: output, as: .babyBusG3, options: options)) { error in
+            for text in ["80724724", "播放表 @", "第 2 项", "空媒体槽 0"] {
+                XCTAssertTrue(error.localizedDescription.contains(text), error.localizedDescription)
+            }
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: output.path))
+        options.allowLossy = true
+        let report = try ReadingPackageConversion.convert(url, to: output, as: .babyBusG3, options: options)
+        XCTAssertEqual(report.sourceLimitations.first?.oid, 80724724)
+        XCTAssertEqual(try ReadingPackageConversion.read(output).points.map { $0.tracks.count }, [2, 1])
+        XCTAssertEqual(try Data(contentsOf: url), data)
+    }
+
+    func testMissingZeroPreservesOrderAndCycleButNeverSkipsRealZeroOrInvalidSlots() throws {
+        for cyclic in [false, true] {
+            let data = try playlistFixture([2, 0, 1], cyclic: cyclic)
+            XCTAssertThrowsError(try BNLBook(data: data, context: .v103)) { error in
+                XCTAssertTrue(error.localizedDescription.contains("80724724"), error.localizedDescription)
+            }
+            let book = try BNLBook(data: data, context: .v103, allowEmptyReferences: true)
+            XCTAssertEqual(book.routes.map(\.mediaIDs), [[2, 1], [1]])
+            XCTAssertEqual(book.routes[0].cyclesAudio == true, cyclic)
+            let real = try playlistFixture([2, 0, 1], emptyZero: false, cyclic: cyclic)
+            XCTAssertEqual(try BNLBook(data: real, context: .v103).routes[0].mediaIDs, [2, 0, 1])
+            let empty = try playlistFixture([0], cyclic: cyclic)
+            XCTAssertThrowsError(try BNLBook(data: empty, context: .v103, allowEmptyReferences: true))
+            var invalid = real
+            let at = try XCTUnwrap(book.routes.first?.playlistOffset)
+            invalid[at + 4] = 99
+            XCTAssertThrowsError(try BNLBook(data: invalid, context: .v103, allowEmptyReferences: true)) { error in
+                XCTAssertTrue(error.localizedDescription.contains("越界媒体槽 99"), error.localizedDescription)
+            }
+        }
+    }
+
+    func testEmptyReferenceCannotMaskOverlappingPlaylists() throws {
+        var data = try playlistFixture([2, 0, 1])
+        let book = try BNLBook(data: data, context: .v103, allowEmptyReferences: true)
+        let offset = try XCTUnwrap(book.routes.first?.playlistOffset)
+        data[offset] = 4
+        XCTAssertThrowsError(try BNLBook(data: data, context: .v103, allowEmptyReferences: true))
+    }
+
     private func context() throws -> BNLContext {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let url = root.appendingPathComponent("毛毛虫固件程序版本/毛毛虫二代笔（18版）v103/startup.bin")

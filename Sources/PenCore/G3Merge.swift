@@ -27,7 +27,7 @@ enum G3Merge {
             let bytes = try Data(contentsOf: url, options: .mappedIfSafe)
             var book = try ReadingPackageConversion.read(bytes, suffix: url.pathExtension.lowercased(),
                 title: url.deletingPathExtension().lastPathComponent, sourceTemplate: options.sourceTemplate,
-                as: options.sourceFormat ?? info.format)
+                as: options.sourceFormat ?? info.format, allowEmptyReferences: options.allowLossy)
             var skipped: [String] = []
             try BabyBusG3.removeCITPlaceholders(from: &book, options: options, changes: &skipped)
             changes += skipped.map { "\(name) · \($0)" }

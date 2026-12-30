@@ -45,6 +45,7 @@ extension BNLBook {
         guard sortedOffsets.first ?? 0 >= mapEnd, sortedOffsets.last ?? listEnd < listEnd,
               Set(sortedOffsets).count == sortedOffsets.count else { throw invalid }
         let trackIDs = Set(tracks.map(\.id))
+        var unresolved = Set<Int>()
         var firstModes: [Int: (tracks: [Int], cycles: Bool)] = [:]
         for (start, end) in zip(sortedOffsets, sortedOffsets.dropFirst() + [listEnd]) {
             var cursor = start
@@ -58,7 +59,12 @@ extension BNLBook {
                 cursor += 2
                 guard count <= (end - cursor) / 2 else { throw invalid }
                 let ids = try (0..<count).map { Int(try data.u16(cursor + $0 * 2)) }
-                guard ids.allSatisfy({ trackIDs.contains($0) }) else { throw invalid }
+                if !ids.allSatisfy(trackIDs.contains) {
+                    // Only the first mode has a portable representation. Never ignore
+                    // invalid references in other modes or unregistered playlists.
+                    guard mode == 0 else { throw invalid }
+                    unresolved.insert(start)
+                }
                 if mode == 0 {
                     first = ids
                     cycles = cyclic
@@ -69,15 +75,18 @@ extension BNLBook {
             firstModes[start] = (first, cycles)
         }
         var at = mapStart
-        return try ranges.flatMap { range in
+        let routes: [BNLRoute] = try ranges.flatMap { range in
             try range.map { code in
                 let index = try data.u32(at)
                 at += 4
                 if index == .max { return .init(code: UInt32(code), index: nil, playlistOffset: nil, mediaIDs: []) }
                 guard offsets.indices.contains(Int(index)), let mode = firstModes[offsets[Int(index)]] else { throw invalid }
+                unresolved.remove(offsets[Int(index)])
                 return .init(code: UInt32(code), index: index, playlistOffset: offsets[Int(index)],
                              mediaIDs: mode.tracks, cyclesAudio: mode.cycles ? true : nil)
             }
         }
+        guard unresolved.isEmpty else { throw invalid }
+        return routes
     }
 }

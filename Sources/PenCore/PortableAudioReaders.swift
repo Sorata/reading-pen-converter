@@ -1,10 +1,10 @@
 import Foundation
 
 extension ReadingPackage {
-    static func readBNL(_ data: Data, title: String) throws -> Self {
+    static func readBNL(_ data: Data, title: String, allowEmptyReferences: Bool = false) throws -> Self {
         let hasGames = try BNLBook.containsGameDirectory(data)
-        let book = try hasGames ? BNLGameEntries.ordinaryAudioBook(data) : BNLBook(data: data, context: .v103)
-        var limitations: [Limitation] = []
+        let book = try hasGames ? BNLGameEntries.ordinaryAudioBook(data) : BNLBook(data: data, context: .v103, allowEmptyReferences: allowEmptyReferences)
+        var limitations = book.playlistWarnings
         if hasGames {
             limitations.append(.init("含有游戏目录。要保留支持的游戏，请选择 A8S 游戏与听写。"))
         }

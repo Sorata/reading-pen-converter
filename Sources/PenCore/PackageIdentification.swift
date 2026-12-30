@@ -41,13 +41,14 @@ public struct PackageIdentification: Codable, Sendable {
         }
         if data.count >= 0x200, data[0x1c0..<0x1c9].elementsEqual("Chomptech".utf8.map { $0 ^ 0x80 }) {
             let hasDirectory = try BNLBook.containsGameDirectory(data)
-            let book = try hasDirectory ? BNLGameEntries.ordinaryAudioBook(data) : BNLBook(data: data, context: .v103)
+            let book = try hasDirectory ? BNLGameEntries.ordinaryAudioBook(data) : BNLBook(data: data, context: .v103, allowEmptyReferences: true)
             let routes = book.routes.lazy.filter { !$0.mediaIDs.isEmpty }
             let preserve = hasDirectory || routes.contains { $0.code < 100_000 || $0.cyclesAudio == true }
             let tag = String(decoding: data[0x1e0..<0x1ed], as: UTF8.self)
             let version = tag.range(of: #"^[0-9]{8}Ver[0-9]{2}$"#, options: .regularExpression) == nil ? "版本未确定" : tag
             let detail = hasDirectory ? "模式 2 · 含游戏目录" : "模式 2"
-            return Self(.bnl, "毛毛虫", "BNL \(version)", "\(routes.count) 个点位 · \(detail)", requiresGameExport: preserve)
+            let warning = book.playlistWarnings.first.map { " · \(book.playlistWarnings.count) 个点位需允许降级。\($0.detail)" } ?? ""
+            return Self(.bnl, "毛毛虫", "BNL \(version)", "\(routes.count) 个点位 · \(detail)\(warning)", requiresGameExport: preserve)
         }
         if data.count >= 0xc8, data.utf16String(at: 0xb0, maximumBytes: 24) == "SS_Book_Code" {
             let version = try data.u16(0)

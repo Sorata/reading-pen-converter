@@ -156,7 +156,7 @@ public struct BNLGameEntries: Codable, Sendable {
             }
             return result
         }
-        return (try BNLBook(data: data, context: .v103, validatedGameRoutes: routes.ordinary[0]), variants)
+        return (try BNLBook(data: data, context: .v103, validatedGameRoutes: routes.ordinary[0], allowEmptyReferences: false), variants)
     }
 
 }
@@ -174,7 +174,7 @@ private struct GameDirectory {
             result.cyclesAudio = audio.cycling[0].contains(point.code)
             return result
         }
-        return try BNLBook(data: data, context: .v103, validatedGameRoutes: routes)
+        return try BNLBook(data: data, context: .v103, validatedGameRoutes: routes, allowEmptyReferences: false)
     }
 
     init(_ data: Data) throws {

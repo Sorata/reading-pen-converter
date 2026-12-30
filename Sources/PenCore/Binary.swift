@@ -154,7 +154,8 @@ public enum Inspector {
             details["Albi 头部条件"] = (first ^ second) == 0x200 ? "满足（仍需结构校验）" : "不满足；不可直接套用 Albi 解码"
             let version = data[0x1d0..<0x200].map { ($0 >= 0x20 && $0 < 0x7f) ? $0 : 0x20 }
             details["版本区文本"] = String(bytes: version, encoding: .ascii)?.trimmingCharacters(in: .whitespaces)
-            if let book = try? BNLBook(data: data, context: .v103) {
+            do {
+                let book = try BNLBook(data: data, context: .v103)
                 format = "🐛 BNL（模式 2）"
                 status = "点读码与媒体目录已验证"
                 let mapped = book.routes.filter { $0.index != nil }.count
@@ -163,6 +164,8 @@ public enum Inspector {
                 details["索引空槽"] = String(book.routes.count - mapped)
                 details["明文索引范围"] = String(format: "0x%X…0x%X", end - book.routes.count * 4, end)
                 details["媒体数量"] = String(book.media.count)
+            } catch {
+                limitations.append(error.localizedDescription)
             }
             if let gameEntries, gameEntries.status == "static_candidates" {
                 format = "🐛 BNL（模式 2）"
