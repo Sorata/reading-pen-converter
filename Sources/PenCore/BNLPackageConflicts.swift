@@ -10,6 +10,10 @@ public enum BNLPackageConflicts {
             includingPropertiesForKeys: [.isRegularFileKey], options: [])
             .filter { $0.pathExtension.lowercased() == "bnl" }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        let incoming = candidate.audioCodes
+        var distinct = incoming
+        var conflicts: [String] = []
+        var skipped = 0
         for file in files {
             let existing: Registration
             do {
@@ -20,25 +24,30 @@ public enum BNLPackageConflicts {
                 if PIYOContainer.recognizes(bytes) { continue }
                 existing = try registration(data: bytes, context: context)
             } catch {
-                if skipUnverifiableSiblings { continue }
+                if skipUnverifiableSiblings { skipped += 1; continue }
                 throw PenError.invalid("无法检查同目录 BNL「\(file.lastPathComponent)」：\(error.localizedDescription)")
             }
             let low = max(candidate.range.lowerBound, existing.range.lowerBound)
             let high = min(candidate.range.upperBound, existing.range.upperBound)
             if low <= high {
-                let incoming = candidate.audioCodes
                 let installed = existing.audioCodes
                 let shared = incoming.intersection(installed)
-                let distinct = incoming.subtracting(installed)
+                distinct.subtract(shared)
                 let reason = shared.isEmpty
                     ? "仅注册范围重叠，没有双方都有音频的点读码。"
                     : "双方都有音频的点读码 \(shared.count) 个（\(examples(shared))）。"
-                let extra = distinct.isEmpty ? ""
-                    : "新包有 \(distinct.count) 个音频点在该包中没有对应音频（\(examples(distinct))），请勿直接删除新包。"
-                throw PenError.registrationConflict(
-                    "与同目录 BNL「\(file.lastPathComponent)」的注册范围 \(existing.range.lowerBound)…\(existing.range.upperBound) 冲突：重叠点读码 \(low)…\(high)。\(reason)\(extra)空槽也可能影响选书，请分开安装。")
+                conflicts.append("与同目录 BNL「\(file.lastPathComponent)」的注册范围 \(existing.range.lowerBound)…\(existing.range.upperBound) 冲突：重叠点读码 \(low)…\(high)。\(reason)")
             }
         }
+        guard !conflicts.isEmpty else { return }
+        var summary = conflicts.joined(separator: "\n")
+        if skipped > 0 { summary += "另有 \(skipped) 个文件无法核验，未计入比较。" }
+        if !distinct.isEmpty {
+            summary += "新包有 \(distinct.count) 个音频点在上述 \(conflicts.count) 个已核验的冲突包中均无对应音频（\(examples(distinct))），请勿直接删除新包。"
+        } else if !incoming.isEmpty {
+            summary += "新包的音频点在上述包中均有同码音频，录音内容可能不同。"
+        }
+        throw PenError.registrationConflict(summary + "空槽也可能影响选书，请分开安装。")
     }
 
     private struct Registration {

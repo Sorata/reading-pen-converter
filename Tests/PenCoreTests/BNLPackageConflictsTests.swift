@@ -65,6 +65,22 @@ final class BNLPackageConflictsTests: XCTestCase {
         }
     }
 
+    func testDistinctCodesExcludeAudioFromAllOverlappingBooks() throws {
+        let folder = try directory()
+        for (name, codes) in [("A", [95012599, 95012600]), ("B", [95012601, 95012602]),
+                              ("C", [95012602, 95012603]), ("D", [95012604]), ("E", [95012605])] {
+            try package(codes.map { UInt32($0) }, .v103).write(to: folder.appendingPathComponent(name + ".bnl"))
+        }
+        let incoming: [UInt32] = [95012599, 95012602, 95012605] + Array(UInt32(95012875)...95012894)
+        XCTAssertThrowsError(try BNLPackageConflicts.validateCandidate(
+            data: package(incoming, .v103), context: .v103, directory: folder)) { error in
+            let detail = error.localizedDescription
+            for text in ["A.bnl", "E.bnl", "仅注册范围重叠", "双方都有音频", "新包有 20 个", "5 个已核验", "95012875"] {
+                XCTAssertTrue(detail.contains(text), detail)
+            }
+        }
+    }
+
     func testSameTemplateWithAdjacentNonoverlappingBoundsIsAllowed() throws {
         let context = try context(), directory = try directory()
         try package([100, 110], context).write(to: directory.appendingPathComponent("原包.bnl"))
