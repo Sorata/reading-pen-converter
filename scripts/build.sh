@@ -57,8 +57,8 @@ cat > "$app_dir/Contents/Info.plist" <<'PLIST'
 <key>CFBundleDisplayName</key><string>点读包转换</string>
 <key>CFBundleIconFile</key><string>AppIcon.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.10.0</string>
-<key>CFBundleVersion</key><string>13</string>
+<key>CFBundleShortVersionString</key><string>0.11.0</string>
+<key>CFBundleVersion</key><string>14</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>CFBundleDocumentTypes</key><array><dict>
@@ -67,7 +67,7 @@ cat > "$app_dir/Contents/Info.plist" <<'PLIST'
 <key>CFBundleTypeExtensions</key><array>
 <string>penpkg</string><string>bnl</string><string>bnf</string><string>nob</string><string>nod</string>
 <string>gmv</string><string>bxl</string><string>dab</string><string>dar</string><string>das</string><string>unb</string>
-<string>nos</string><string>chp</string><string>bin</string>
+<string>cit</string><string>xes</string><string>nos</string><string>chp</string><string>bin</string>
 </array>
 </dict></array>
 </dict></plist>
