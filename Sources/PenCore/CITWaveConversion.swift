@@ -4,20 +4,6 @@ import Dispatch
 /// Only the fixed 44-byte, 16-bit PCM WAVE layout observed in CIT is accepted.
 /// Feed raw samples to FFmpeg so that no source metadata or paths are interpreted.
 enum CITWaveConversion {
-    private static func ffmpeg() -> URL? {
-        #if os(Windows)
-        let name = "ffmpeg.exe"
-        let path = ProcessInfo.processInfo.environment.first { $0.key.uppercased() == "PATH" }?.value ?? ""
-        let paths = path.split(separator: ";")
-            .map(String.init).filter { $0.range(of: #"^[A-Za-z]:[\\/]"#, options: .regularExpression) != nil }
-        #else
-        let name = "ffmpeg"
-        let paths = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]
-        #endif
-        return paths.lazy.map { URL(fileURLWithPath: $0, isDirectory: true).appendingPathComponent(name) }
-            .first { FileManager.default.isExecutableFile(atPath: $0.path) }
-    }
-
     static func mp3(_ data: Data, oid: UInt32) throws -> Data {
         let invalid = PenError.invalid("小叶子 CIT 点读码 \(oid) 的 WAV 不是受支持的 16 位 PCM 录音。")
         guard data.count > 44, data.starts(with: "RIFF".utf8), try data.u32(4) == data.count - 8,
@@ -28,7 +14,7 @@ enum CITWaveConversion {
         guard [1, 2].contains(channels), [8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000].contains(rate),
               try data.u16(32) == 2 * channels, try data.u32(28) == 2 * channels * rate,
               (data.count - 44).isMultiple(of: channels * 2) else { throw invalid }
-        guard let executable = ffmpeg() else {
+        guard let executable = LocalFFmpeg.executable() else {
             throw PenError.invalid("小叶子 CIT 点读码 \(oid) 含 WAV，需要安装带 libmp3lame 的 FFmpeg。Windows 请将其加入 PATH，Mac 可用 Homebrew 安装。")
         }
         let frames = (data.count - 44) / (channels * 2)

@@ -74,7 +74,7 @@ internal sealed record TargetFormat(string ID, string Extension, string Label)
 }
 
 internal sealed record ConversionOptions(string Template = "", string SourceTemplate = "", string Mapping = "",
-    string Cover = "", string BookID = "", bool AllowLossy = false, string MergeTitle = "")
+    string Cover = "", string BookID = "", bool AllowLossy = false, string MergeTitle = "", string MP3Kbps = "")
 {
     public List<string> Arguments(TargetFormat target, string folder)
     {
@@ -91,7 +91,11 @@ internal sealed record ConversionOptions(string Template = "", string SourceTemp
         Add("--oid-map", Mapping);
         if (target.HasCover) Add("--cover", Cover);
         if (target.HasBookID) Add("--book-id", BookID);
-        if (target.ID == "babybus-g3") Add("--merge-title", MergeTitle);
+        if (target.ID == "babybus-g3")
+        {
+            Add("--merge-title", MergeTitle);
+            Add("--mp3-kbps", MP3Kbps);
+        }
         if (target.ID != "penpkg" && AllowLossy) args.Add("--allow-lossy");
         return args;
     }
@@ -137,7 +141,15 @@ internal sealed class CrossBrandDialog : Form
         if (target.HasBookID) AddRow("本地书号", bookID);
         var merge = new TextBox { Dock = DockStyle.Fill, Text = initial.MergeTitle,
             PlaceholderText = "留空逐本输出，填写后将所选书籍合为一个包" };
-        if (target.ID == "babybus-g3") AddRow("合订书名", merge);
+        string[] rates = ["", "96", "64", "48"];
+        var quality = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList };
+        quality.Items.AddRange(["保持原音质", "高音质 96 kbps", "均衡 64 kbps", "省空间 48 kbps"]);
+        quality.SelectedIndex = Math.Max(0, Array.IndexOf(rates, initial.MP3Kbps));
+        if (target.ID == "babybus-g3")
+        {
+            AddRow("合订书名", merge);
+            AddRow("音频质量（压缩需 FFmpeg）", quality);
+        }
         if (target.ID != "penpkg") AddRow("", allowLossy);
 
         var apply = new Button { AutoSize = true, Text = "确定" };
@@ -169,7 +181,8 @@ internal sealed class CrossBrandDialog : Form
         apply.Click += (_, _) =>
         {
             if (!ValidNumber(cover) || !ValidNumber(bookID)) return;
-            Options = new(template.Text, sourceTemplate.Text, mapping.Text, cover.Text.Trim(), bookID.Text.Trim(), allowLossy.Checked, merge.Text.Trim());
+            Options = new(template.Text, sourceTemplate.Text, mapping.Text, cover.Text.Trim(), bookID.Text.Trim(), allowLossy.Checked,
+                merge.Text.Trim(), rates[quality.SelectedIndex]);
             DialogResult = DialogResult.OK;
         };
     }
