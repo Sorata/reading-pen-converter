@@ -93,6 +93,8 @@ public enum ReadingPackageConversion {
             }
         case ("bnl", false):
             result = try .readBNL(data, title: title)
+        case ("xes", _):
+            result = try .readBNF(data, title: title, xes: true)
         case ("bnf", _):
             result = try .readBNF(data, title: title)
         case ("nob", _):
@@ -140,7 +142,7 @@ public enum ReadingPackageConversion {
                         merging: [ConversionSession.Input]? = nil,
                         onConflict: ((URL) throws -> URL)? = nil,
                         destinationForBook: (Format, UInt32?, UInt32?) throws -> URL) throws -> (url: URL, report: Report) {
-        guard Format.outputFormats.contains(requested) else { throw PenError.invalid("小叶子 CIT 仅支持导入。") }
+        guard Format.outputFormats.contains(requested) else { throw PenError.invalid("\(requested.rawValue.uppercased()) 仅支持导入。") }
         let nativeTemplate: Data?
         if [.bnf, .bnf10, .babyBusG3, .gmv].contains(requested), let url = options.template {
             nativeTemplate = try Data(contentsOf: url, options: .mappedIfSafe)
@@ -463,7 +465,7 @@ public enum ReadingPackageConversion {
             output = try PortableUNBTemplateWriter.write(book, template: template())
             notes.append("已按普通 UNB v2 模板重建正文码表和音频并回读核对。无独立点读码的封面音频沿用模板，请使用麦芽客户端安装。")
             return output
-        case .penpkg, .cit:
+        case .penpkg, .cit, .xes:
             throw PenError.invalid("目标格式不支持上述音频转换。")
         }
         if [.nob, .t6nod, .piyoBNL, .bxl].contains(target),

@@ -308,7 +308,7 @@ internal sealed class MainWindow : Form
         {
             if (!Sources.Any(s => s.Identification?.Format == "gmv"))
                 options = options with { SourceTemplate = "" };
-            if (!Sources.Any(s => s.Identification?.Format == "cit"))
+            if (!Sources.Any(s => s.Identification?.Format is "cit" or "xes"))
                 options = options with { AllowLossy = false };
             ResetResult();
             ShowIdentificationNotes();
@@ -354,8 +354,8 @@ internal sealed class MainWindow : Form
         bool hasSource = Sources.Any(s => s.Identification != null);
         bool selected = Target.ID.Length > 0;
         bool required = selected && Target.NeedsTemplate(Sources);
-        bool hasCIT = Sources.Any(s => s.Identification?.Format == "cit");
-        bool showAllowLossy = hasCIT && selected && !Target.IsGame && Target.ID != "penpkg";
+        bool hasImportOnlySource = Sources.Any(s => s.Identification?.Format is "cit" or "xes");
+        bool showAllowLossy = hasImportOnlySource && selected && !Target.IsGame && Target.ID != "penpkg";
         books.Visible = rows.Count > 0;
         empty.Visible = rows.Count == 0;
         pickFiles.Enabled = pickFolder.Enabled = !busy;
@@ -388,8 +388,8 @@ internal sealed class MainWindow : Form
             : Target.ID == "gmv" && options.Template.Length == 0 ? "GMV 需要 .gmv 模板和书号。G3 请选「宝宝巴士 G3（BNF v11）」。"
             : required && options.Template.Length == 0 ? "请选择" + Target.TemplateTitle
             : destination.TextLength == 0 ? "请选择存放目录"
-            : Target.ID == "babybus-g3" ? hasCIT
-                ? "G3 使用 .bnf，无需模板。书号留空可逐本自动分配；CIT 静音占位或封面转普通点需勾选「允许降级」。"
+            : Target.ID == "babybus-g3" ? hasImportOnlySource
+                ? "G3 使用 .bnf，无需模板。书号留空可逐本自动分配；省略 XES 特殊指令、CIT 静音占位或封面转普通点需勾选「允许降级」。"
                 : "G3 使用 .bnf，无需模板。书号留空可逐本自动分配。"
             : $"准备转换 {rows.Count} 个文件";
     }

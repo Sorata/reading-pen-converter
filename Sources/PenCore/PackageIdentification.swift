@@ -56,6 +56,10 @@ public struct PackageIdentification: Codable, Sendable {
             if let id = try? BabyBusG3.validate(data, book: book) {
                 return Self(.babyBusG3, "宝宝巴士 G3", "BNF v11", "\(points) 个点位 · \(book.media.count) 个音频槽 · 书号 \(id)")
             }
+            if suffix == "xes", version == 11 {
+                return Self(.xes, "学而思 / 摩比", "XES（BNF v11）",
+                            "\(points) 个点位 · \(book.media.count) 个音频槽 · 仅导入音频与播放列表")
+            }
             // This layout is shared by several brands. Names and book titles do not identify hardware.
             return Self(version == 10 ? .bnf10 : .bnf, "机型未确定", "BNF v\(version)",
                         "\(points) 个点位 · \(book.media.count) 个音频槽")

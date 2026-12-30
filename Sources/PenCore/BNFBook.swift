@@ -196,9 +196,9 @@ public struct BNFBook: Sendable {
         try validatedAudio(at: index, includingTags: false)
     }
 
-    func validatedAudio(at index: Int, includingTags: Bool) throws -> Data {
+    func validatedAudio(at index: Int, includingTags: Bool, xes: Bool = false) throws -> Data {
         let allocation = try decodedMediaAllocation(at: index)
-        guard let bounds = try Self.strictAudioBounds(allocation) else {
+        guard let bounds = try Self.strictAudioBounds(allocation, xes: xes) else {
             throw PenError.invalid("BNF 媒体 \(index) 的音频结构或尾部格式未通过严格验证。")
         }
         let audio = allocation.subdata(in: includingTags ? 0..<bounds.contentEnd : bounds.start..<bounds.end)
@@ -324,13 +324,19 @@ extension BNFBook {
         return manifest
     }
 
-    static func strictAudioBounds(_ data: Data) throws -> (start: Int, end: Int, frames: Int, contentEnd: Int)? {
+    static func strictAudioBounds(_ data: Data, xes: Bool = false) throws -> (start: Int, end: Int, frames: Int, contentEnd: Int)? {
         var cursor = 0
         if data.starts(with: [0x49, 0x44, 0x33]) {
             guard data.count >= 10, [2,3,4].contains(data[3]), data[6..<10].allSatisfy({ $0 < 128 }) else { return nil }
             cursor = 10 + data[6..<10].reduce(0) { ($0 << 7) | Int($1) }
             if data[3] == 4 && data[5] & 16 != 0 { cursor += 10 }
             guard cursor <= data.count else { return nil }
+            // Some XES ID3v2.3 tags leave zero padding outside the declared
+            // tag (261 bytes in 探索篇). Never scan past an arbitrary byte.
+            if xes, data[3] == 3 {
+                let limit = min(data.count, cursor + 511)
+                while cursor < limit, data[cursor] == 0 { cursor += 1 }
+            }
         }
         let audioStart = cursor
         var frames = 0
