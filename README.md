@@ -87,6 +87,14 @@ G3 压缩、CIT 中的 PCM WAV 转码以及 Mac 上的 PIYO 混合声道转换�
 - [批量脚本、从 MP3 制书和源码构建](docs/cli.md)
 - [版本记录与历史下载](https://github.com/Thregren/reading-pen-converter/releases)
 
+## 致谢
+
+特别感谢 [@Sorata](https://github.com/Sorata) 为点读包转换贡献了以下功能和改进。
+
+- 支持导入小叶子 CIT（[#1](https://github.com/Thregren/reading-pen-converter/pull/1)）和学而思、摩比 XES（[#11](https://github.com/Thregren/reading-pen-converter/pull/11)）。
+- 为宝宝巴士 G3 完善书号分配与改号（[#6](https://github.com/Thregren/reading-pen-converter/pull/6)），支持多本合订与音频去重（[#7](https://github.com/Thregren/reading-pen-converter/pull/7)），并增加可选的 MP3 压缩（[#12](https://github.com/Thregren/reading-pen-converter/pull/12)）。
+- 标明小猴皮皮与小鸡球球共用的 PIYO 格式，改进 macOS 和 Windows 的转换提示（[#10](https://github.com/Thregren/reading-pen-converter/pull/10)）。
+
 ## 参考项目
 
 感谢公开点读包格式研究的作者。相关项目包括 [PIYO-PEN-General](https://github.com/Shermanxwz/PIYO-PEN-General)、[babybus-g4-pen-reverse](https://github.com/604640310fsx-pixel/babybus-g4-pen-reverse)、[xkd-nod-tools](https://github.com/mawag/xkd-nod-tools)、[reading-pen-maker](https://github.com/jadechoulu/reading-pen-maker)、[talking-pen-toolkit](https://github.com/kings0527/talking-pen-toolkit) 和 [xiaodaren-mac](https://github.com/54philos/xiaodaren-mac)。MP3 校验使用 [minimp3](Sources/CMP3Decoder/UPSTREAM.md)。
