@@ -52,9 +52,10 @@ extension ReadingPackage {
         let v10 = try data.u16(0) == 10
         let verifiedLegacy = v10 && (try? BNFTemplateProfile.validateV10(data, book: book, codec: BNFCodec(fileHeader: data))) != nil
         let g3ID = try? BabyBusG3.validate(data, book: book)
-        if xes {
-            guard try data.u16(0) == 11, data.utf16String(at: 0xb0, maximumBytes: 24) == "SS_Book_Code",
-                  g3ID == nil else { throw PenError.invalid("仅支持兼容 BNF v11 的学而思 XES 原包。") }
+        // A verified G3 identity takes precedence over the filename, as in preview.
+        let isXES = xes && g3ID == nil
+        if isXES {
+            guard try data.u16(0) == 11, data.utf16String(at: 0xb0, maximumBytes: 24) == "SS_Book_Code" else { throw PenError.invalid("仅支持兼容 BNF v11 的学而思 XES 原包。") }
         }
         let verifiedSelectors = !v10 && g3ID == nil && (try? BNFTemplateProfile.validate(data)) != nil
         var index = ReadingAudioIndex()
@@ -82,14 +83,14 @@ extension ReadingPackage {
             }
             let mapped = try ids.map { id in
                 if let previous = byID[id] { return previous }
-                let result = index.insert(try book.validatedAudio(at: id, includingTags: g3ID != nil, xes: xes))
+                let result = index.insert(try book.validatedAudio(at: id, includingTags: g3ID != nil, xes: isXES))
                 byID[id] = result
                 return result
             }
             points.append(.init(oid: oid, tracks: mapped, playback: playback))
         }
         let notes = verifiedLegacy ? ["BNF v10 低位码布局的空槽和固定控制行 99998/99999 已从音频点表略去。"] : nil
-        let format: Format = xes ? .xes : (g3ID != nil ? .babyBusG3 : (v10 ? .bnf10 : .bnf))
+        let format: Format = isXES ? .xes : (g3ID != nil ? .babyBusG3 : (v10 ? .bnf10 : .bnf))
         return .init(title: title, sourceFormat: format, bookID: g3ID, points: points, audio: index.audio,
                      limitations: limitations, importNotes: notes)
     }

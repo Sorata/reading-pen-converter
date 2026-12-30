@@ -37,7 +37,8 @@ public struct ReadingPackage: Codable, Equatable, Sendable {
         case piyoBNL = "piyo-bnl"
         case cit, xes
 
-        public static let outputFormats = allCases.filter { $0 != .cit && $0 != .xes }
+        public var isImportOnly: Bool { self == .cit || self == .xes }
+        public static let outputFormats = allCases.filter { !$0.isImportOnly }
 
         public enum TemplatePolicy: Equatable, Sendable {
             case none, required, sourceOrTemplate

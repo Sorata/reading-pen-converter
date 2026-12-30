@@ -1,5 +1,4 @@
 import Foundation
-import Dispatch
 
 /// Only the fixed 44-byte, 16-bit PCM WAVE layout observed in CIT is accepted.
 /// Feed raw samples to FFmpeg so that no source metadata or paths are interpreted.
@@ -14,36 +13,12 @@ enum CITWaveConversion {
         guard [1, 2].contains(channels), [8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000].contains(rate),
               try data.u16(32) == 2 * channels, try data.u32(28) == 2 * channels * rate,
               (data.count - 44).isMultiple(of: channels * 2) else { throw invalid }
-        guard let executable = LocalFFmpeg.executable() else {
-            throw PenError.invalid("小叶子 CIT 点读码 \(oid) 含 WAV，需要安装带 libmp3lame 的 FFmpeg。Windows 请将其加入 PATH，Mac 可用 Homebrew 安装。")
-        }
         let frames = (data.count - 44) / (channels * 2)
-        let fm = FileManager.default
-        let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try fm.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        defer { try? fm.removeItem(at: folder) }
-        let source = folder.appendingPathComponent("source.pcm"), output = folder.appendingPathComponent("audio.mp3")
-        try data.dropFirst(44).write(to: source)
-        let process = Process()
-        process.executableURL = executable
-        process.arguments = ["-nostdin", "-v", "error", "-xerror", "-protocol_whitelist", "file",
-                             "-f", "s16le", "-ar", String(rate), "-ac", String(channels), "-i", source.path,
-                             "-map_metadata", "-1", "-c:a", "libmp3lame", "-q:a", "0", "-write_xing", "0",
-                             "-id3v2_version", "0", "-f", "mp3", output.path]
-        process.standardError = FileHandle.nullDevice
-        let finished = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in finished.signal() }
-        try process.run()
-        guard finished.wait(timeout: .now() + max(60, Double(frames) / Double(rate))) == .success else {
-            if process.isRunning { process.terminate() }
-            throw PenError.invalid("小叶子 CIT 点读码 \(oid) 的 WAV 转换超时。")
+        do {
+            return try LocalFFmpeg.encode(data.dropFirst(44), conversion: .pcm16, sampleRate: rate,
+                                          channels: channels, frames: UInt64(frames))
+        } catch {
+            throw PenError.invalid("小叶子 CIT 点读码 \(oid) 的 WAV 转换失败：\(error.localizedDescription)")
         }
-        // Allow encoder delay and padding of at most two MPEG-1 frames.
-        guard process.terminationStatus == 0, let audio = try? Data(contentsOf: output),
-              let decoded = try? MP3Decoder.validate(audio), decoded.channels == channels,
-              decoded.sampleRate == Double(rate), abs(Int(decoded.sampleFrames) - frames) <= 2304 else {
-            throw PenError.invalid("小叶子 CIT 点读码 \(oid) 的 FFmpeg 转换或音频校验失败，请检查 libmp3lame 支持。")
-        }
-        return audio
     }
 }

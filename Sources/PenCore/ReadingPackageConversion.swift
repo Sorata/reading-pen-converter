@@ -268,7 +268,6 @@ public enum ReadingPackageConversion {
             if let rate = options.mp3Bitrate {
                 let summary = try G3Compression.apply(to: &book, rate: rate, progress: options.progress)
                 changes.append(summary)
-                options.progress?(summary)
             }
             output = try writeAudio(&book, as: target, options: options, nativeTemplate: nativeTemplate,
                                     changes: &changes, notes: &notes)

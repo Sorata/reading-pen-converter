@@ -4,10 +4,12 @@ import Foundation
 
 final class ConversionConflictTests: XCTestCase {
     func testSaveRejectsOverlapAndUnreadableSiblingWithoutCreatingFiles() throws {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let data = try Data(contentsOf: root.appendingPathComponent("samples/tadpole/GoGo默认卡-儿歌_364_581.bnf"))
-        let audio = try BNFBook(data: data).validatedAudio(at: 0)
-        let different = try BNFWriter.write(template: data, points: [.init(code: 100000, mediaIDs: [0])], audio: [audio])
+        func package(_ oid: UInt32, _ bookID: UInt32) throws -> Data {
+            try BNFWriter.write(template: nil, points: [.init(code: oid, mediaIDs: [0])],
+                                audio: [MP3TestFixture.tone], playbackModes: [oid: 1], babyBusBookID: bookID)
+        }
+        let data = try package(104001, 745)
+        let different = try package(105001, 746)
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }

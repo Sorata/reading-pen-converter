@@ -80,6 +80,7 @@ internal sealed class MainWindow : Form
     private bool finished;
     private TargetFormat Target => (TargetFormat)target.SelectedItem!;
     private IEnumerable<SourceFile> Sources => rows.Values.Select(row => (SourceFile)row.Tag!);
+    private bool HasImportOnlySource => Sources.Any(s => s.Identification?.Format is "cit" or "xes");
 
     public MainWindow(string[] paths)
     {
@@ -308,7 +309,7 @@ internal sealed class MainWindow : Form
         {
             if (!Sources.Any(s => s.Identification?.Format == "gmv"))
                 options = options with { SourceTemplate = "" };
-            if (!Sources.Any(s => s.Identification?.Format is "cit" or "xes"))
+            if (!HasImportOnlySource)
                 options = options with { AllowLossy = false };
             ResetResult();
             ShowIdentificationNotes();
@@ -354,7 +355,7 @@ internal sealed class MainWindow : Form
         bool hasSource = Sources.Any(s => s.Identification != null);
         bool selected = Target.ID.Length > 0;
         bool required = selected && Target.NeedsTemplate(Sources);
-        bool hasImportOnlySource = Sources.Any(s => s.Identification?.Format is "cit" or "xes");
+        bool hasImportOnlySource = HasImportOnlySource;
         bool showAllowLossy = hasImportOnlySource && selected && !Target.IsGame && Target.ID != "penpkg";
         books.Visible = rows.Count > 0;
         empty.Visible = rows.Count == 0;

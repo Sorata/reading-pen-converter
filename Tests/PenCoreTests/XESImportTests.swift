@@ -13,10 +13,13 @@ final class XESImportTests: XCTestCase {
             let url = dir.appendingPathComponent(String(oid) + ".XES")
             try data.write(to: url)
             XCTAssertEqual(try PackageIdentification.inspect(url).format, .babyBusG3)
+            XCTAssertEqual(try ReadingPackageConversion.read(url).sourceFormat, .babyBusG3)
+            XCTAssertEqual(try Inspector.inspect(url).format, BabyBusG3.title)
             // Keep the v11 audio directory but remove the G3 identity.
             data.replaceSubrange(0xee..<0xf2, with: [0, 0, 0, 0])
             try data.write(to: url)
             XCTAssertEqual(try ReadingPackageConversion.read(url).sourceFormat, .xes)
+            XCTAssertTrue(try Inspector.inspect(url).format.contains("XES"))
         }
         let inputs = ConversionSession.identify([dir])
         XCTAssertEqual(inputs.map { $0.identification?.format }, [.xes, .xes])

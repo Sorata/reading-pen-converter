@@ -172,7 +172,7 @@ public enum Inspector {
         } else if url.pathExtension.lowercased() == "bnl" {
             format = "BNL 候选"; status = "头部不完整"
             gameEntries = BNLGameEntries.inspect(data)
-        } else if url.pathExtension.lowercased() == "bnf" {
+        } else if suffix == "bnf" || suffix == "xes" {
             let metadata = try BNFMetadata.read(data)
             format = "BNF（SS_Book_Code）"
             status = "注册码段已读取"
@@ -194,6 +194,9 @@ public enum Inspector {
                     format = BabyBusG3.title
                     details["0xEE 原始字段（含义待确认）"] = nil
                     details["G3 书号"] = String(id)
+                } else if suffix == "xes", metadata.version == 11 {
+                    format = "学而思 / 摩比 XES（BNF v11）"
+                    status = "已解析音频目录，仅支持导入音频和播放列表"
                 }
                 details["实际目录码段"] = book.ranges.map { "\($0.start)…\($0.end)" }.joined(separator: "、")
             } catch {
