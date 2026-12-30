@@ -11,7 +11,7 @@ enum PIYOBook {
     ]
     private static let mediaBase = 8200
     private static let maximumSpan = 1_000_000
-    private static let invalidBody = PenError.invalid("小猴正文目录不符合已核验的单模式音频布局。")
+    private static let invalidBody = PenError.invalid("PIYO正文目录不符合已核验的单模式音频布局。")
 
     private struct Directory {
         let format: ReadingPackage.Format
@@ -128,7 +128,7 @@ enum PIYOBook {
         for track in directory.tracks {
             let allocated = BNLBook.decodeAudio(data, offset: track.offset, length: track.allocatedLength, keys: directory.keys)
             guard let bounds = MP3Structure.bounds(allocated), bounds.padding < 512 else {
-                throw PenError.invalid("小猴媒体槽 \(track.id) 的 MP3 或扇区填充不完整。")
+                throw PenError.invalid("PIYO媒体槽 \(track.id) 的 MP3 或扇区填充不完整。")
             }
             let bytes = allocated.subdata(in: 0..<bounds.contentEnd)
             _ = try MP3Decoder.validate(bytes)
@@ -139,45 +139,45 @@ enum PIYOBook {
             return ReadingPackage.Point(oid: route.oid, tracks: [id])
         }
         return ReadingPackage(title: title, sourceFormat: directory.format, points: points, audio: audio.audio,
-            importNotes: ["小猴 \(directory.version) 正文含 \(points.count) 个点读码和 \(directory.tracks.count) 个 MP3 槽。", "原包的封面或选书动作未单独识别。"])
+            importNotes: ["PIYO \(directory.version) 正文含 \(points.count) 个点读码和 \(directory.tracks.count) 个 MP3 槽。", "原包的封面或选书动作未单独识别。"])
     }
 
     static func write(_ book: ReadingPackage, template: Data?, as target: ReadingPackage.Format) throws -> Data {
-        guard let template else { throw PenError.invalid("重建小猴正文需要原厂 BNL/BXL 模板。") }
+        guard let template else { throw PenError.invalid("重建PIYO正文需要原厂 BNL/BXL 模板。") }
         let templateData = Data(template), directory = try Directory(templateData)
         guard directory.version == "20210926Ver03" else {
-            throw PenError.invalid("小猴正文写出只支持已核验的 Ver03 原厂模板。")
+            throw PenError.invalid("PIYO正文写出只支持已核验的 Ver03 原厂模板。")
         }
         try book.validate()
         let points = book.points.sorted { $0.oid < $1.oid }
         guard let first = points.first, let last = points.last else {
-            throw PenError.invalid("没有可写入小猴模板的正文点读码。")
+            throw PenError.invalid("没有可写入PIYO模板的正文点读码。")
         }
         guard points.count <= 65_535 else {
-            throw PenError.invalid("当前有 \(points.count) 个点读码，超过小猴模板的 65535 个点位上限，请分册转换。")
+            throw PenError.invalid("当前有 \(points.count) 个点读码，超过PIYO模板的 65535 个点位上限，请分册转换。")
         }
         if let point = points.first(where: { $0.tracks.count != 1 }) {
-            throw PenError.invalid("点读码 \(point.oid) 有 \(point.tracks.count) 段音频，小猴模板每个点位只支持一段 MP3。")
+            throw PenError.invalid("点读码 \(point.oid) 有 \(point.tracks.count) 段音频，PIYO模板每个点位只支持一段 MP3。")
         }
         guard book.coverOIDs.isEmpty else {
-            throw PenError.invalid("小猴模板没有独立封面字段。若要将封面保留为普通点位，请启用允许降级。")
+            throw PenError.invalid("PIYO模板没有独立封面字段。若要将封面保留为普通点位，请启用允许降级。")
         }
         let span = Int(last.oid) - Int(first.oid) + 1
         guard span <= maximumSpan else {
-            throw PenError.invalid("点读码 \(first.oid) 到 \(last.oid) 的跨度超过 100 万，请按小猴笔实测码值映射或分册转换。")
+            throw PenError.invalid("点读码 \(first.oid) 到 \(last.oid) 的跨度超过 100 万，请按PIYO笔实测码值映射或分册转换。")
         }
         let trackIDs = Set(points.flatMap(\.tracks)).sorted()
         let mediaCount = mediaBase + trackIDs.count
-        guard mediaCount <= 65_536 else { throw PenError.invalid("小猴模板媒体槽数量超限。") }
+        guard mediaCount <= 65_536 else { throw PenError.invalid("PIYO模板媒体槽数量超限。") }
         let byID = Dictionary(uniqueKeysWithValues: trackIDs.enumerated().map { ($0.element, $0.offset + mediaBase) })
         let parameter = directory.parameter
         let parameterSentinel = encodePointer(UInt32.max, parameter: parameter)
         var output = Data(templateData.prefix(512))
         func setPointer(_ field: Int, _ value: Int) throws {
-            guard let word = UInt32(exactly: value) else { throw PenError.invalid("小猴包超过 32 位偏移范围。") }
+            guard let word = UInt32(exactly: value) else { throw PenError.invalid("PIYO包超过 32 位偏移范围。") }
             let raw = encodePointer(word, parameter: parameter)
             guard decodePointer(raw, parameter: parameter) == word else {
-                throw PenError.invalid("小猴文件偏移不能无损逆编码。")
+                throw PenError.invalid("PIYO文件偏移不能无损逆编码。")
             }
             NODOpenBook.put(&output, field, raw)
         }
@@ -231,7 +231,7 @@ enum PIYOBook {
             guard let bounds = MP3Structure.bounds(bytes) else { throw invalidBody }
             let sectors = (bounds.contentEnd + 511) / 512
             guard sectors <= 0xffffff, offset <= Int(UInt32.max) - sectors * 512 else {
-                throw PenError.invalid("小猴媒体长度超出原生格式范围。")
+                throw PenError.invalid("PIYO媒体长度超出原生格式范围。")
             }
             let entry = mediaTable + (mediaBase + index) * 8
             try setPointer(entry, offset)

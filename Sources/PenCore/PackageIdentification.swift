@@ -37,7 +37,7 @@ public struct PackageIdentification: Codable, Sendable {
             // audio directory has no supported portable representation.
             let detail = counts.map { "\($0.points) 个点位 · \($0.media) 个音频槽" }
                 ?? "仅识别包头，可保留原包切换 BNL / BXL"
-            return Self(header.format, "小猴皮皮", "\(header.format.fileExtension.uppercased()) \(header.version)", detail)
+            return Self(header.format, "小猴皮皮 / 小鸡球球", "\(header.format.fileExtension.uppercased()) \(header.version)", detail)
         }
         if data.count >= 0x200, data[0x1c0..<0x1c9].elementsEqual("Chomptech".utf8.map { $0 ^ 0x80 }) {
             let hasDirectory = try BNLBook.containsGameDirectory(data)
